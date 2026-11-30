@@ -6,7 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { VoiceAppCallsService } from '../voice-app/voice-app-calls.service';
 
-import { isInboundBlocked } from './inbound-block';
+import { isInboundTextBlocked } from './inbound-block';
 import {
   describeTwilioMessagingError,
   mapTwilioStatusToEnum,
@@ -52,7 +52,7 @@ export class MessagingWebhookService {
     if (!sid) {
       throw new Error('MessageSid missing from inbound webhook');
     }
-    if (isInboundBlocked(params.To)) {
+    if (isInboundTextBlocked(params.To)) {
       this.logger.log(`Blocked incoming text to ${params.To} (sid ${sid})`);
       return { deduped: false };
     }

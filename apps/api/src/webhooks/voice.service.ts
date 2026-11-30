@@ -20,7 +20,7 @@ import { RedisService } from '../redis/redis.service';
 import { TwilioService } from '../twilio/twilio.service';
 import { VoiceAppCallsService } from '../voice-app/voice-app-calls.service';
 
-import { isInboundBlocked } from './inbound-block';
+import { isInboundCallBlocked } from './inbound-block';
 import { mapTwilioCallStatus } from './voice-status.mapper';
 
 // Deduplication TTL in Redis: 24 hours covers Twilio's longest possible retry
@@ -143,7 +143,7 @@ export class VoiceWebhookService {
       this.logger.warn('Inbound voice webhook missing CallSid or To');
       return rejectTwiml();
     }
-    if (isInboundBlocked(to)) {
+    if (isInboundCallBlocked(to)) {
       this.logger.log(`Blocked incoming call to ${to} (sid ${callSid})`);
       return rejectTwiml();
     }
@@ -325,7 +325,7 @@ export class VoiceWebhookService {
         ? await this.prisma.call.findUnique({ where: { twilioCallSid: params.ParentCallSid } })
         : null);
     // A blocked incoming call was never logged; keep it out of the call history.
-    if (!existing && params.Direction === 'inbound' && isInboundBlocked(params.To)) return;
+    if (!existing && params.Direction === 'inbound' && isInboundCallBlocked(params.To)) return;
     const newStatus = mapTwilioCallStatus(statusRaw);
     const duration = parseDuration(params.CallDuration ?? params.Duration);
     const existingMatchesCallbackCall = existing?.twilioCallSid === callSid;
