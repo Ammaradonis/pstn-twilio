@@ -6,7 +6,7 @@
  *   node workers/maps-refresh/opening-hours.cjs columns [--dry-run]   only add the column
  *   node workers/maps-refresh/opening-hours.cjs status
  *
- * Every tab that lists schools (it has a `title` header) gets the column after its
+ * Every tab that lists schools (it has a `title` or `name` header) gets the column after its
  * last used column, so nothing moves: the 50 state tabs and the "Meta ads" tabs.
  * The API rebuilds a Meta ads tab from its state tab's columns, so a rebuilt tab
  * carries the column too.
@@ -103,7 +103,8 @@ function placeKey(row, cols) {
 function columnsOf(headers) {
   const h = headers.map(norm);
   return {
-    title: h.indexOf('title'),
+    // ALASKA and ALABAMA call the school column "name"; every other tab "title".
+    title: h.includes('title') ? h.indexOf('title') : h.indexOf('name'),
     website: h.indexOf('websiteurl'),
     place: h.indexOf('placeurl'),
     phone: h.findIndex((x) => x === 'phonenumber' || x === 'phone' || x === 'number'),
@@ -229,7 +230,7 @@ async function run({
 
     for (const title of titles) {
       const [tab] = await sheets.readTabs([title]);
-      if (!tab.headers.map(norm).includes('title')) continue;
+      if (columnsOf(tab.headers).title < 0) continue;
       await ensureColumn(sheets, tab, props.get(title), dryRun);
       if (columnsOnly) continue;
       const cols = columnsOf(tab.headers);
@@ -379,6 +380,18 @@ function printStatus() {
 }
 
 if (require.main === module) {
+  // A school website can break a socket after its request has settled; Node's fetch then
+  // raises the error outside any promise. Log it and carry on instead of losing the pass.
+  let stray = 0;
+  process.on('uncaughtException', (err) => {
+    stray += 1;
+    log(`Stray error ${stray} (run continues): ${err?.stack || err}`);
+    if (stray > 20) {
+      log('Too many stray errors; stopping. The next run carries on from the cache.');
+      releaseLock();
+      process.exit(1);
+    }
+  });
   const [command = 'run', ...rest] = process.argv.slice(2);
   const flag = (name) =>
     rest
