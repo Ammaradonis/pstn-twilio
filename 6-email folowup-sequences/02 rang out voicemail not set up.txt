@@ -47,6 +47,8 @@ Hi,
 
 Most calls to a {{category}} land when the owner is teaching. After work, before dinner. The exact hours you cant touch the phone.
 
+Saw on {{hours_source}} your open {{open_hours}}. Every call in those hours rings out with nowhere to go.
+
 Your line rang out with no mailbox. So in that window every caller in {{city}} gets nothing. Not even a way to leave a name.
 
 The demo at (667) 220-6726 answers like a good front desk would. Call it at a wierd hour if you want, it dosnt sleep.
@@ -64,6 +66,8 @@ Hey,
 The 2 minute fix is recording a greeting. You should prolly do it today either way.
 
 The real fix is nobody needing to leave a message at all. In my experience most parents wont leave one anyway. They hang up and try the next place.
+
+Especially {{closed_times}} when your closed. A parent calling then gets nothing at all.
 
 Thats what I built. It picks up, answers the questions, and books the trial while your on the mat.
 

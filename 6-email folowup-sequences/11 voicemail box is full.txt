@@ -31,6 +31,8 @@ Genuine question. How many of the messages in that full mailbox are parents aski
 
 Each one liked your {{rating}} stars and {{review_count}} reviews enough to pick up the phone. And they're still waiting.
 
+Id bet a bunch of those came in {{closed_times}}, when your closed.
+
 Call (667) 220-6726 and see what it looks like when the call gets handled on the spot.
 
 Reply with your take on the demo and one thing. roughly how many voicemails are in there right now?
@@ -62,6 +64,8 @@ Hi,
 Clearing the mailbox buys you a week or two. Then it fills right back up cause the same thing is still true. Nobody can answer during class. And january is coming, wich is usually the busiest phone month of the year for schools.
 
 The agent answers during class. Nothing to clear.
+
+Saw on {{hours_source}} your open {{open_hours}}. Thats alot of class time where the mailbox is the only thing answering.
 
 Call (667) 220-6726 and act like a parent calling at 6pm. Thats the hour your mailbox fills up.
 

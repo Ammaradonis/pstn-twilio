@@ -33,6 +33,8 @@ Not writing to call anyone out. Whoever picked up was prolly juggling 3 things. 
 
 Thats the exact moment a new family calls. Busy people cut calls short. Parents take it personal.
 
+Saw on {{hours_source}} your open {{open_hours}}. Thats alot of hours to juggle the mat and the phone at the same time.
+
 The demo at (667) 220-6726 is calm every single time. Try being a difficult caller on purpose.
 
 Reply with how it handled you. Then one thing. what does the front of your school look like at 5:30 on a weekday?
@@ -48,6 +50,8 @@ Hey,
 {{review_count}} reviews and {{rating}} stars. The in person experience at {{school_name}} is clearly solid.
 
 The phone is the one spot a new parent judges you before ever seeing the mats. One rushed hang up can undo alot of good reviews.
+
+And {{closed_times}} when your closed, nobody picks up at all.
 
 Call (667) 220-6726 and ask about a trial for a 7 year old. See if you'd trust it with your families.
 

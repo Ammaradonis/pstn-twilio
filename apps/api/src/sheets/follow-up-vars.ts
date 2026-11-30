@@ -11,11 +11,14 @@
  *   {{state}}        US: state from the address. UK has no states, and "target"
  *                    is the search area rather than the school's county, so the
  *                    town is used instead.
+ *   {{open_hours}} {{hours_source}} {{closed_times}} {{opens_at}}: the school's
+ *                    opening hours (opening-hours.ts), empty when its row has none.
  */
 
 import { CALL_STATUS_TAGS, US_STATES } from '@pstn-twilio/shared';
 
 import type { Region, SequenceVars } from './follow-up-sequences';
+import { hoursVars, weekFromRow } from './opening-hours';
 import { parseUsAddress } from './sheets-timezone.service';
 import { formatLocalTime, formatLocalWeekday, nationalDigits } from './sheets.util';
 
@@ -258,5 +261,6 @@ export function buildSequenceVars(
     my_number: localNumber(status.from ?? ctx.callerE164, region),
     call_time: `${time} on ${weekday}`,
     call_note: note ? sentence(note) : '',
+    ...hoursVars(weekFromRow(row)),
   };
 }

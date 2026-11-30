@@ -47,6 +47,8 @@ Any AI can handle the easy stuff. The real test is when a parent asks something 
 
 My kid has ADHD, will he be ok. Can I watch the first class. Do you do birthday parties.
 
+Parents ask that stuff {{closed_times}} too, when nobody at the school can step in if the AI gets stuck.
+
 Try those on (667) 220-6726. Then on your own line.
 
 Reply with what happened on both. Then one thing. when your AI dosnt know an answer, does it transfer, take a message, or guess?
@@ -62,6 +64,8 @@ Hi,
 Answering is step one. Booking the trial is the part that pays a {{category}}.
 
 {{rating}} stars on {{review_count}} reviews tells me once a family walks in, your team closes. The question is how many callers get booked by the AI vs told someone will call them back.
+
+Saw on {{hours_source}} your open {{open_hours}}. Every call outside that is on your AI alone, so it better be booking.
 
 Call (667) 220-6726 and ask to book a trial this week.
 

@@ -31,6 +31,8 @@ Your desk person is great in person. Showing a parent around, helping with a gi 
 
 Thats also when the phone rings. Nobody can do both at once.
 
+And before you open at {{opens_at}} theres no desk at all. Thats when alot of parents call on thier lunch break.
+
 The agent takes that call so your person stays with the family standing in front of them. Test it at (667) 220-6726.
 
 Reply with what you thought. Then one thing. what happens to a call that comes in while the desk is busy with someone at the counter?
@@ -44,6 +46,8 @@ Subject: after the desk goes home
 Hey,
 
 Parents in {{city}} do alot of thier research after the kids are in bed. 9pm, 10pm. The desk is long gone.
+
+Saw on {{hours_source}} your open {{open_hours}}. So {{closed_times}} every call goes to nobody.
 
 With {{rating}} stars and {{review_count}} reviews you can bet people are looking you up at night.
 

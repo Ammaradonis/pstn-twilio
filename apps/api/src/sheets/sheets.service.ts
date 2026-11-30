@@ -95,6 +95,8 @@ export class SheetsUnavailableError extends Error {
 export class SheetsService {
   private readonly logger = new Logger(SheetsService.name);
   private readonly accessTokens = new Map<string, { token: string; expiresAt: number }>();
+  // Tabs read for the email sweeps: one read serves every email a sweep sends from a tab.
+  private readonly tabCache = new Map<string, { at: number; rows: RowData[] }>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -590,6 +592,26 @@ export class SheetsService {
     if (cols.phone === -1) return null;
     const row = rows.slice(1).find((r) => cellHasPhone(text(r?.[cols.phone]), target));
     return row ? rowRecord(headers, row) : null;
+  }
+
+  /** Every row of a tab (by normalized header), from a copy at most `maxAgeMs` old. */
+  async currentRows(
+    userId: string,
+    spreadsheetId: string,
+    sheetTitle: string,
+    maxAgeMs = 10 * 60_000,
+  ): Promise<RowData[]> {
+    const key = `${spreadsheetId}|${sheetTitle}`;
+    const hit = this.tabCache.get(key);
+    if (hit && Date.now() - hit.at < maxAgeMs) return hit.rows;
+    const token = await this.getAccessToken(userId);
+    const rows = await this.fetchRows(token, spreadsheetId, sheetTitle);
+    const headers = (rows[0] ?? []).map(normalizeHeader);
+    const records = rows.slice(1).map((row) => rowRecord(headers, row));
+    this.tabCache.delete(key);
+    this.tabCache.set(key, { at: Date.now(), rows: records });
+    while (this.tabCache.size > 8) this.tabCache.delete(this.tabCache.keys().next().value!);
+    return records;
   }
 
   async followUpLog(userId: string, id: string) {

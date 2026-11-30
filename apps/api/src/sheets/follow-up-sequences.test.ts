@@ -95,6 +95,23 @@ describe('sequence files', () => {
     }
   });
 
+  it("uses the school's opening hours in two emails of every sequence, never with a hyphen", () => {
+    for (const key of Object.values(TAG_EMAIL_TEMPLATE)) {
+      const lines = loadSequence(key)
+        .flatMap((e) => e.body.split('\n').map((line) => ({ step: e.step, line })))
+        .filter(({ line }) => /\{\{(open_hours|closed_times|opens_at)\}\}/.test(line));
+      expect(new Set(lines.map((l) => l.step)).size, key).toBe(2);
+      for (const { line } of lines) {
+        expect(line.replace(/\{\{\w+\}\}/g, ''), key).not.toMatch(/-/);
+        // Its own paragraph, so leaving it out leaves no gap.
+        expect(
+          loadSequence(key).some((e) => e.body.includes(`\n\n${line}\n\n`)),
+          key,
+        ).toBe(true);
+      }
+    }
+  });
+
   it('keeps the copy exactly as written, typos included', () => {
     const [first, second] = loadSequence('rang-out');
     expect(first!.subject).toBe('it rang out at {{call_time}}');
@@ -180,6 +197,10 @@ describe('sequence variables', () => {
       my_number: '(877) 652-4532',
       call_time: '3:28pm on Saturday',
       call_note: 'A kid picked up and put the phone down.',
+      open_hours: '',
+      hours_source: '',
+      closed_times: '',
+      opens_at: '',
     });
   });
 
@@ -194,6 +215,10 @@ describe('sequence variables', () => {
       my_number: '02045726501',
       call_time: '10:28am on Monday',
       call_note: "You don't even have a recorded voice message.",
+      open_hours: '',
+      hours_source: '',
+      closed_times: '',
+      opens_at: '',
     });
   });
 
@@ -255,6 +280,40 @@ describe('rendering', () => {
         expect(`${email.subject}\n${email.body}`).not.toMatch(/\{\{/);
       }
     }
+  });
+
+  it('says when the school is open and closed, and leaves those lines out when it is unknown', () => {
+    const hours = {
+      open_hours: 'Mon thru Thu 4 to 9pm and Sat 9am to 12pm',
+      hours_source: 'your google listing',
+      closed_times: 'after 9pm and all day sunday',
+      opens_at: '4pm',
+    };
+    for (const key of Object.values(TAG_EMAIL_TEMPLATE)) {
+      const withHours = loadSequence(key).map(
+        (t) => renderSequenceEmail(t, { ...usVars, ...hours }, 'US')!,
+      );
+      const text = withHours.map((e) => e.body).join('\n');
+      expect(text, key).toMatch(
+        /Mon thru Thu 4 to 9pm and Sat 9am to 12pm|after 9pm and all day sunday|4pm/,
+      );
+      expect(text, key).not.toMatch(/\{\{/);
+      const without = loadSequence(key).map((t) => renderSequenceEmail(t, usVars, 'US')!);
+      for (const email of without) {
+        expect(email.body, key).not.toMatch(
+          /Saw on your (google listing|website|listing)|when your closed|when the school is closed|before you open at|try once more/i,
+        );
+        expect(email.body, key).not.toMatch(/\n{3,}/);
+      }
+    }
+    const rangOut = renderSequenceEmail(
+      loadSequence('rang-out')[2]!,
+      { ...usVars, ...hours },
+      'US',
+    )!;
+    expect(rangOut.body).toContain(
+      'And after 9pm and all day sunday, when the school is closed, that phone rings for nobody.',
+    );
   });
 
   it('drops the empty note line and never repeats a UK town', () => {
@@ -337,9 +396,12 @@ function pushLog(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function renderer(sheetsRow: unknown = null) {
+function renderer(sheetsRow: unknown = null, currentRows: unknown[] = []) {
   const prisma = { sheetsPushLog: { update: vi.fn().mockResolvedValue({}) } };
-  const sheets = { readLeadRow: vi.fn().mockResolvedValue(sheetsRow) };
+  const sheets = {
+    readLeadRow: vi.fn().mockResolvedValue(sheetsRow),
+    currentRows: vi.fn().mockResolvedValue(currentRows),
+  };
   const cfg = { conquestSheetId: 'us-sheet', ukSheetId: 'uk-sheet' };
   return {
     renderer: new FollowUpRenderer(prisma as never, sheets as never, cfg as never),
@@ -359,6 +421,29 @@ describe('FollowUpRenderer', () => {
     });
     expect(email!.body).toContain('She googles martial arts school in Amarillo');
     expect(sheets.readLeadRow).not.toHaveBeenCalled();
+  });
+
+  it('takes the opening hours from the sheet as it is now, not the snapshot', async () => {
+    const hours =
+      '{"mon":["16:00-21:00"],"tue":["16:00-21:00"],"wed":["16:00-21:00"],"thu":["16:00-21:00"],' +
+      '"fri":["16:00-21:00"],"sat":[],"sun":[],"source":"google","updated":"2026-11-30"}';
+    const { renderer: r, sheets } = renderer(null, [
+      { title: 'Someone else', phonenumber: '(806) 555-0100', jsonopeninghours: '' },
+      { title: 'Guetho Texas BJJ', phonenumber: '+1 (806) 803-9393', jsonopeninghours: hours },
+    ]);
+    const email = await r.render(pushLog({ sequenceStep: 2 }) as never, 'u1');
+    expect(sheets.currentRows).toHaveBeenCalledWith('u1', 'us-sheet', 'Texas');
+    expect(email!.body).toContain(
+      'Saw on your google listing your open Mon thru Fri 4 to 9pm. Thats exactly when everyones on the mat',
+    );
+  });
+
+  it('sends without hours when the sheet cannot be read', async () => {
+    const { renderer: r, sheets } = renderer();
+    sheets.currentRows.mockRejectedValue(new Error('quota'));
+    const email = await r.render(pushLog({ sequenceStep: 2 }) as never, 'u1');
+    expect(email!.body).not.toContain('Saw on');
+    expect(email!.body).not.toMatch(/\n{3,}/);
   });
 
   it('reads the row once for pushes made before snapshots, and keeps it', async () => {

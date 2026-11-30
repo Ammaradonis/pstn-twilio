@@ -47,6 +47,8 @@ When a parent hears number not in service they dont dig further. They assume the
 
 If your open and busy thats a quiet leak you'd never see.
 
+Saw on {{hours_source}} your open {{open_hours}}. Every parent calling in those hours hears that recording and figures your gone.
+
 Once your line is fixed, the demo at (667) 220-6726 shows what could be answering it. Play a parent asking about trials.
 
 Reply with how it handled you, and one thing. when did you last call your own school from a phone that wasnt yours?
@@ -62,6 +64,8 @@ Hi,
 Maybe you moved or switched carriers. No big deal, happens to everybody.
 
 Just make sure the new number is everywhere. {{website}}, google, facebook, flyers, the sign out front.
+
+And once its fixed, the calls that come in {{closed_times}} still need somebody to answer them.
 
 When your ready, try (667) 220-6726. Its a demo of an agent that answers every call, so a switch like this never costs you a parent.
 

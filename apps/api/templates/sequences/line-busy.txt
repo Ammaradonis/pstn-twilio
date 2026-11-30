@@ -33,6 +33,8 @@ Neither leaves a message cause there was nothing to leave one on. Both call the 
 
 The busiest weeks are exactly when one line hurts the most.
 
+Saw on {{hours_source}} your open {{open_hours}}. Thats when every call stacks up on that one line.
+
 Call (667) 220-6726. Have a buddy call it at the same time if you want to test that.
 
 Reply with how the demo handled you and one thing. wich month gets you the most calls?
@@ -62,6 +64,8 @@ Subject: will it sound like a robot
 Hi,
 
 Usually the first question I get. Nobody wants a robot talking to parents about thier kids. I get it, its your name on the door.
+
+And {{closed_times}} when your closed, the line isnt busy. Its just unanswered.
 
 Only way to know is to call. (667) 220-6726. Interrupt it. Change your mind halfway through. Ask something totally off script.
 

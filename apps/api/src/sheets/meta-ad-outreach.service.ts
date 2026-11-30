@@ -37,6 +37,7 @@ import {
   renderMetaEmail,
   type AdFacts,
 } from './meta-ad-sequence';
+import { hoursCells } from './opening-hours';
 import { cleanProfile } from './school-profile';
 import { SheetsTimezoneService } from './sheets-timezone.service';
 import { SheetsConfig } from './sheets.config';
@@ -498,6 +499,24 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
 
   // ── Sending ───────────────────────────────────────────────────────────────
 
+  /** The school's opening-hours cells as U.S. Conquest has them now ({} when unknown). */
+  private async currentHours(o: MetaAdOutreach): Promise<RowData> {
+    if (o.spreadsheetId !== this.cfg.conquestSheetId) return {};
+    try {
+      const rows = await this.sheets.currentRows(o.userId, o.spreadsheetId, o.sheetTitle);
+      const name = nameKey(o.schoolTitle);
+      const same = rows.filter((r) => nameKey(r.title ?? '') === name);
+      const phone = ((o.rowData ?? {}) as RowData).phonenumber ?? '';
+      const row = same.find((r) => phone && r.phonenumber === phone) ?? same[0];
+      return hoursCells(row);
+    } catch (err) {
+      this.logger.warn(
+        `Reading current hours for "${o.schoolTitle}" failed: ${(err as Error).message}`,
+      );
+      return {};
+    }
+  }
+
   private async send(o: MetaAdOutreach, now: Date): Promise<void> {
     if (o.step === 1) {
       const started = await this.prisma.metaAdOutreach.count({
@@ -534,7 +553,8 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
         { usSheetId: this.cfg.conquestSheetId, ukSheetId: this.cfg.ukSheetId },
       );
       const vars = buildMetaVars({
-        row: (o.rowData ?? {}) as RowData,
+        // Opening hours may have been found since the row was read: take them from the sheet now.
+        row: { ...((o.rowData ?? {}) as RowData), ...(await this.currentHours(o)) },
         schoolTitle: o.schoolTitle,
         sheetTitle: o.sheetTitle,
         ad: o.ad as unknown as AdFacts,

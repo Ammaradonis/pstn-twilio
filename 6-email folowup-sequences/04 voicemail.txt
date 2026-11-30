@@ -31,6 +31,8 @@ Think about the voicemails you got last week. Now think about everyone who calle
 
 Thats the leak. People who hang up at the beep are invisible.
 
+And before you open at {{opens_at}}, every call goes straight to that beep. Parents call on thier lunch break.
+
 Call (667) 220-6726 and ask about kids classes like a parent would. It dosnt give anyone a reason to hang up.
 
 Reply with how it handled you. Then pull up your call log and tell me one thing. how many missed calls last week came with no voicemail?
@@ -44,6 +46,8 @@ Subject: next morning is too late
 Hey,
 
 A parent in {{city}} calls at 7pm, gets voicemail, leaves a message. You call back the next morning. By then she already booked a trial at whoever picked up.
+
+Saw on {{hours_source}} your open {{open_hours}}. So {{closed_times}} every caller gets that voicemail.
 
 The school that answers dosnt have to be better then you. Just faster. Your {{rating}} stars and {{review_count}} reviews say the classes are great. The callback is where it slips.
 

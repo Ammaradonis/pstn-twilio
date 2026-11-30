@@ -109,6 +109,8 @@ It sends people to {{ad_link}}. Thats good, but the ones in a hurry skip the sit
 
 Most schools I talk to have never counted how many calls they miss {{when_it_runs}}. When they do, its usually more than the ad brings in on the form.
 
+Saw on {{hours_source}} your closed {{closed_times}}. Thats exactly when people are scrolling and see your ad.
+
 Its called MatBoss (matboss.online). It answers every one of those calls, 24/7, in a normal friendly voice, and the parent never knows they almost called the school down the road.
 
 {{demo}} if you want to hear it. 2 minutes.

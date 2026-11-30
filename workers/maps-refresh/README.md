@@ -61,6 +61,61 @@ hour, without showing a window:
   on before it tries again.
 - A state that fails 4 times is skipped until next week.
 
+## Opening hours (jsonOpeningHours)
+
+`opening-hours.cjs` keeps a `jsonOpeningHours` column on every U.S. Conquest tab that lists schools:
+the 50 state tabs and the six "Meta ads" tabs. The column sits after each tab's last used column.
+A cell looks like this:
+
+```json
+{
+  "mon": ["16:00-21:00"],
+  "tue": ["16:00-21:00"],
+  "wed": ["16:00-21:00"],
+  "thu": ["16:00-21:00"],
+  "fri": ["16:00-20:00"],
+  "sat": ["09:00-12:00"],
+  "sun": [],
+  "source": "google",
+  "updated": "2026-11-30"
+}
+```
+
+- `[]` means closed that day. A day that is missing is unknown.
+- `source` is `google` (the Google Business Profile, the same hours Google Search shows) or `website`.
+- A cell is only written when the hours are known for at least 3 days. Many schools publish none,
+  and their cell stays empty.
+
+Where the hours come from, best first:
+
+1. `openingTimes`, which the weekly Maps refresh fills from the Business Profile, or from the
+   website when Maps lists none.
+2. The school's own website, read here for schools that have no `openingTimes`. Hours that were
+   found are read again after 30 days. A site without hours is tried again after 14 days.
+3. A "Meta ads" row takes the hours of the same place in its state tab.
+
+Yelp answers automated requests with a bot wall (HTTP 403), and Google and Bing only draw their
+business panels with JavaScript, so neither is read directly. Google's panel is the Business
+Profile, which the Maps refresh already reads.
+
+A cell is never blanked, and changes only when the hours do. Before it writes, the pass reads each
+row's title, placeUrl and phone again, and leaves a row that moved for the next run.
+
+The API turns the cell into the email variables `{{open_hours}}`, `{{hours_source}}`,
+`{{closed_times}}` and `{{opens_at}}` (`apps/api/src/sheets/opening-hours.ts`). Every follow-up
+sequence and the Meta-ad sequence use them. A line whose hours are unknown is left out of the email.
+
+```powershell
+node workers/maps-refresh/opening-hours.cjs run [--dry-run] [--tab=Texas] [--max-websites=N]
+node workers/maps-refresh/opening-hours.cjs columns [--dry-run]   # only add the column
+node workers/maps-refresh/opening-hours.cjs status
+node --test workers/maps-refresh/hours-json.test.cjs
+```
+
+The scheduled task **BestSoftphone Opening Hours** (`install-hours-task.ps1`) runs it at log-in and
+every 6 hours. Each run reads up to 2,000 websites. Its files are in `.cache/opening-hours/`:
+`website-hours.json`, `status.json` and `opening-hours.log`.
+
 ## Capacity
 
 A full pass is about 4,760 searches: 3,144 counties plus about 1,600 tiles. The scraper reads one place

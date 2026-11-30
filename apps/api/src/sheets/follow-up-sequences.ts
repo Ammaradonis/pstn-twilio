@@ -14,6 +14,8 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
+import { HOURS_VARIABLES } from './opening-hours';
+
 export const SEQUENCE_LENGTH = 6;
 // Days after the call that email 1…6 goes out. Email 1 keeps the 48 hours
 // the single follow-up always had.
@@ -42,12 +44,14 @@ export const SEQUENCE_VARIABLES = [
   'my_number',
   'call_time',
   'call_note',
+  // The school's opening hours (opening-hours.ts), when its row has them.
+  ...HOURS_VARIABLES,
 ] as const;
 export type SequenceVariable = (typeof SEQUENCE_VARIABLES)[number];
 export type SequenceVars = Record<SequenceVariable, string>;
 
-// The only variable that may be empty: its own line is dropped.
-const OPTIONAL_VARIABLES = new Set<SequenceVariable>(['call_note']);
+// Variables that may be empty: a line that uses one while it is empty is left out.
+const OPTIONAL_VARIABLES = new Set<SequenceVariable>(['call_note', ...HOURS_VARIABLES]);
 
 export interface SequenceEmail {
   step: number;
@@ -133,8 +137,14 @@ export function renderSequenceEmail(
       .replace(/\{\{(\w+)\}\}/g, (_, name: SequenceVariable) => vars[name]?.trim() ?? '')
       .split(US_DEMO_NUMBER)
       .join(DEMO_NUMBERS[region]);
-  const body = fill(email.body)
-    // An empty {{call_note}} on its own line leaves a gap; close it.
+  const empty = (name: string) =>
+    OPTIONAL_VARIABLES.has(name as SequenceVariable) && !vars[name as SequenceVariable]?.trim();
+  const kept = email.body
+    .split('\n')
+    .filter((line) => ![...line.matchAll(/\{\{(\w+)\}\}/g)].some((m) => empty(m[1]!)))
+    .join('\n');
+  const body = fill(kept)
+    // A dropped line leaves a gap; close it.
     .replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n')
     .replace(/[ \t]+\n/g, '\n')
     .trim();

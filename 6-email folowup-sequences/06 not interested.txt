@@ -31,6 +31,8 @@ Honestly some schools dont need what I built. If someone always answers, calls g
 
 Alot of {{category}} owners I talk to beleive thats them. Then they check the call log.
 
+Quick check. Saw on {{hours_source}} your open {{open_hours}}. Who grabs the phone while your teaching?
+
 If you want to be sure, call (667) 220-6726 so you know what the other option sounds like.
 
 Reply with your take on the demo and one thing. how many calls did {{school_name}} miss last week? check the log, dont guess.
@@ -62,6 +64,8 @@ No pitch here. Im talking to owners around {{city}} and {{state}} to learn how s
 If you've got 2 minutes call the demo at (667) 220-6726 so we're talking about the same thing. Then reply with your honest reaction.
 
 And one thing. what happens to a parent who calls on a saturday afternoon? I keep hearing totally different answers.
+
+Same question for {{closed_times}}, when your closed.
 
 Ammar
 

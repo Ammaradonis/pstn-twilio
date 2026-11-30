@@ -47,6 +47,8 @@ Most services charge per call or per minute. So your paying someone to write dow
 
 For a {{category}} with {{review_count}} reviews and a {{rating}} rating, thats alot of good leads running through a middle man.
 
+And {{closed_times}} when your closed, every single call is going through them.
+
 Demo is (667) 220-6726. See if it gets you booked without anybody needing to call you back.
 
 Reply with what you thought, and one thing. roughly what does the service cost you a month?
@@ -62,6 +64,8 @@ Hi,
 Typing this on my phone so excuse any typos.
 
 Heres where I think the leak is. Message taken at 7pm. Owner sees it after class. Calls back at 9 or next morning. Parent already booked somewhere else in {{city}}.
+
+Saw on {{hours_source}} your open {{open_hours}}. Every call that lands while your teaching turns into a message you return later.
 
 Nothing wrong with your service. The gap is just built into how messages work.
 

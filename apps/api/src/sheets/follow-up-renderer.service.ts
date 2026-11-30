@@ -16,8 +16,10 @@ import {
   type Region,
 } from './follow-up-sequences';
 import { buildSequenceVars, regionFor, type RowData } from './follow-up-vars';
+import { hoursCells } from './opening-hours';
 import { SheetsConfig } from './sheets.config';
 import { SheetsService } from './sheets.service';
+import { cellHasPhone, nationalDigits } from './sheets.util';
 
 export interface RenderedFollowUp {
   subject: string;
@@ -45,7 +47,8 @@ export class FollowUpRenderer {
   ): Promise<RenderedFollowUp | null> {
     const key = log.emailTemplate;
     if (!key || !hasSequence(key)) throw new Error(`No follow-up sequence for "${key ?? ''}".`);
-    const row = await this.rowFor(log, userId);
+    // Opening hours are found after many sequences start: take them from the sheet as it is now.
+    const row = { ...(await this.rowFor(log, userId)), ...(await this.currentHours(log, userId)) };
     const region = regionFor(log, {
       usSheetId: this.cfg.conquestSheetId,
       ukSheetId: this.cfg.ukSheetId,
@@ -58,6 +61,25 @@ export class FollowUpRenderer {
       this.logger.warn(`Skipping email ${step} of "${key}" for push ${log.id}: missing lead data.`);
     }
     return null;
+  }
+
+  /** The lead's opening-hours cells as U.S. Conquest has them now ({} when unknown). */
+  private async currentHours(log: SheetsPushLog, userId: string): Promise<RowData> {
+    if (log.spreadsheetId !== this.cfg.conquestSheetId) return {};
+    const target = nationalDigits(log.destinationE164);
+    if (!target) return {};
+    try {
+      const rows = await this.sheets.currentRows(userId, log.spreadsheetId, log.sheetTitle);
+      const row = rows.find((r) =>
+        cellHasPhone(r.phonenumber ?? r.phone ?? r.number ?? '', target),
+      );
+      return hoursCells(row);
+    } catch (err) {
+      this.logger.warn(
+        `Reading current hours for push ${log.id} failed: ${(err as Error).message}`,
+      );
+      return {};
+    }
   }
 
   // Pushes made before row snapshots existed read the row from the sheet once.

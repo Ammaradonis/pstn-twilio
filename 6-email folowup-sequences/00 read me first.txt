@@ -30,3 +30,5 @@ Every email pushes the demo line (667) 220-6726 and asks for a reply with two th
 The typos, missing apostrophes and plain punctuation are on purpose. Dont let anyone clean them up.
 
 No hyphenated words anywhere in the emails. The only hyphen is inside the demo phone number.
+
+Every sequence has two lines about the school's opening hours (added 2026-11-30), each its own paragraph. They use {{open_hours}} (Mon thru Thu 4 to 9pm, Fri 4 to 8pm and Sat 9am to 12pm), {{hours_source}} (your google listing or your website), {{closed_times}} (after 9pm and all day sunday) and {{opens_at}} (4pm, only when the school opens after midday). The hours come from the jsonOpeningHours column of U.S. Conquest. Not every school lists them, so a line whose hours aren't known is left out of the email.

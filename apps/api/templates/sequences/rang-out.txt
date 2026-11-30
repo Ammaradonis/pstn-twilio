@@ -33,6 +33,8 @@ Picture a mom who finally sits down after dinner. She googles {{category}} in {{
 
 You never find out she existed. Thats a kid who never makes it onto your mats.
 
+Saw on {{hours_source}} your open {{open_hours}}. Thats exactly when everyones on the mat and nobody hears the phone.
+
 Call (667) 220-6726 and ask it what a nervous parent would. my son is shy, is he gonna be ok. that kind of thing.
 
 Reply with how it handled you. Then one thing, just your gut number. how many calls a week do you think go unanswered?
@@ -48,6 +50,8 @@ Hey,
 {{review_count}} reviews at {{rating}} stars on google. Thats not luck. People clearly love training at {{school_name}}.
 
 Thats why the ringing stuck with me. Your teaching isnt the problem. The phone is the only piece of your school a new family touches before they walk in the door.
+
+And {{closed_times}}, when the school is closed, that phone rings for nobody.
 
 Try to break the demo at (667) 220-6726. Ask about price, ask if a 5 year old can start, ask if they need a uniform.
 

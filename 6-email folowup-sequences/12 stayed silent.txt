@@ -49,6 +49,8 @@ Maybe the phone got answered in a pocket, or someone grabbed it between classes 
 
 Problem is you cant see it from your side. The parent in {{city}} just sees a school that didnt say anything.
 
+Saw on {{hours_source}} your open {{open_hours}}. Thats when the phone gets grabbed between classes and forgotten.
+
 Try the demo at (667) 220-6726. It always says something.
 
 Reply with how it handled you, and one thing. who carries the school phone during classes?
@@ -64,6 +66,8 @@ Hi,
 Easy test. Most owners never hear thier own phone from the outside and its kinda eye opening.
 
 Tonight during class have a friend call your school line and write down exactly what they hear. Then you call the demo at (667) 220-6726 and compare.
+
+Then have them try once more when your closed ({{closed_times}}). Thats the call most owners never test.
 
 Reply with how the demo went first. Then one thing. what did your friend hear on your line?
 

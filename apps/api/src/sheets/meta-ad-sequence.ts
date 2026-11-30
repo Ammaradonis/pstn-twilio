@@ -25,6 +25,7 @@ import {
   type SequenceEmail,
 } from './follow-up-sequences';
 import { cityFromAddress, stateFor, type RowData } from './follow-up-vars';
+import { HOURS_VARIABLES, hoursVars, weekFromRow } from './opening-hours';
 import type { SchoolProfile } from './school-profile';
 
 export const META_SEQUENCE_LENGTH = 6;
@@ -75,6 +76,8 @@ const OPTIONAL = [
   'hours_line',
   'rating',
   'review_count',
+  // The school's opening hours (opening-hours.ts), when its row has them.
+  ...HOURS_VARIABLES,
 ] as const;
 
 export const META_VARIABLES = [...ALWAYS, ...INLINE, ...OPTIONAL] as const;
@@ -232,6 +235,8 @@ export function buildMetaVars({
   const offer = firstFact(profile?.offers);
   const instructor = firstFact(profile?.instructors);
   const hours = firstFact(profile?.hours);
+  const listed = hoursVars(weekFromRow(row));
+  const where = listed.hours_source;
   const rating = (row.rating ?? '').trim();
   const reviews = (row.reviewcount ?? row.reviews ?? '').replace(/[^\d]/g, '');
   return {
@@ -256,9 +261,13 @@ export function buildMetaVars({
     instructor_line: instructor
       ? `Sounds like ${instructor} has built something people want to be part of.`
       : '',
-    hours_line: hours
-      ? `Your site says classes run ${hours}. Thats exactly when the phone gets ignored.`
-      : '',
+    // The hours the school lists (Google or its site) first, else its class timetable.
+    hours_line: listed.open_hours
+      ? `${where.charAt(0).toUpperCase()}${where.slice(1)} says your open ${listed.open_hours}. Thats exactly when the phone gets ignored.`
+      : hours
+        ? `Your site says classes run ${hours}. Thats exactly when the phone gets ignored.`
+        : '',
+    ...listed,
     // A rating needs its review count and the other way round ("12 reviews at  stars").
     rating: rating && reviews && Number(reviews) >= 5 ? rating : '',
     review_count: rating && reviews && Number(reviews) >= 5 ? reviews : '',
