@@ -23,7 +23,7 @@ import type { MetaAdOutreachSummaryDto } from '@pstn-twilio/shared';
 
 import { PrismaService } from '../prisma/prisma.service';
 
-import { nameKey, schoolKey } from './facebook-url';
+import { facebookKey, nameKey } from './facebook-url';
 import { MIN_GAP_MS } from './follow-up-sequences';
 import { regionFor, rowRecord, type RowData } from './follow-up-vars';
 import { GmailService } from './gmail.service';
@@ -85,9 +85,18 @@ export interface PlannedSchool {
   sheetId: number;
   sheetTitle: string;
   schoolTitle: string;
-  /** schoolKey(title, facebookUrl), as the filter groups evidence. */
+  /** outreachKey(title, facebookUrl): the school as the filter groups evidence. */
   key: string;
   ad: PlannedAd;
+}
+
+/**
+ * The school as the filter groups it (name + Facebook page), joined with "|".
+ * The filter's own key joins them with NUL, which Postgres can't store in a
+ * text column; nameKey() never yields "|", so this splits the same way.
+ */
+export function outreachKey(title: string, facebookUrl: string): string {
+  return `${nameKey(title)}|${facebookKey(facebookUrl)}`;
 }
 
 const iso = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
@@ -99,7 +108,7 @@ const iso = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 export function pickAds(evidence: readonly EvidenceRow[], now: Date): Map<string, PlannedSchool> {
   const groups = new Map<string, EvidenceRow[]>();
   for (const e of evidence) {
-    const key = `${e.spreadsheetId}|${e.sheetId}|${schoolKey(e.schoolTitle, e.facebookUrl)}`;
+    const key = `${e.spreadsheetId}|${e.sheetId}|${outreachKey(e.schoolTitle, e.facebookUrl)}`;
     const list = groups.get(key) ?? [];
     list.push(e);
     groups.set(key, list);
@@ -143,7 +152,7 @@ export function pickAds(evidence: readonly EvidenceRow[], now: Date): Map<string
       sheetId: best.sheetId,
       sheetTitle: best.sheetTitle,
       schoolTitle: best.schoolTitle,
-      key: schoolKey(best.schoolTitle, best.facebookUrl),
+      key: outreachKey(best.schoolTitle, best.facebookUrl),
       ad: facts(best),
     });
   }
@@ -375,7 +384,7 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
       const row =
         candidates.find(
           (r) =>
-            ad.schoolFacebookUrl && schoolKey(o.schoolTitle, r.facebookurl ?? '') === o.schoolKey,
+            ad.schoolFacebookUrl && outreachKey(o.schoolTitle, r.facebookurl ?? '') === o.schoolKey,
         ) ?? candidates[0];
       if (!row) {
         await this.prisma.metaAdOutreach.update({
