@@ -87,6 +87,12 @@ export class CallsController {
     return this.calls.findLastDial(actorFromRequest(req), numberId, query.destination);
   }
 
+  /** The number to redial: what the Dial page's Recall button uses. */
+  @Get('numbers/:numberId/last-dialed')
+  findLastDialed(@Req() req: ActorRequest, @Param('numberId') numberId: string) {
+    return this.calls.findLastDialed(actorFromRequest(req), numberId);
+  }
+
   @Get('numbers/:numberId/outbound-intents/:intentId/call')
   findByOutboundIntent(
     @Req() req: ActorRequest,

@@ -102,6 +102,35 @@ function isMissingLastDialEndpointError(err: unknown): boolean {
   return err instanceof ApiError && err.status === 404;
 }
 
+// The last number this browser dialled, for the Recall button. Kept here as
+// well as in the call log so Recall is ready before any request has finished.
+const LAST_DIALED_STORAGE_KEY = 'pstn-twilio.last-dialed';
+
+function readLastDialed(): LastDialDto | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_DIALED_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastDialDto>;
+    if (typeof parsed.destinationNumber !== 'string' || !parsed.destinationNumber) return null;
+    return {
+      callId: typeof parsed.callId === 'string' ? parsed.callId : '',
+      destinationNumber: parsed.destinationNumber,
+      lastDialedAt:
+        typeof parsed.lastDialedAt === 'string' ? parsed.lastDialedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeLastDialed(lastDial: LastDialDto): void {
+  try {
+    window.localStorage.setItem(LAST_DIALED_STORAGE_KEY, JSON.stringify(lastDial));
+  } catch {
+    // Not persisted; Recall still works until the page is closed.
+  }
+}
+
 function StatusPill({ label, ok, pending }: { label: string; ok: boolean; pending?: boolean }) {
   return (
     <span
@@ -143,6 +172,9 @@ export function DialPage() {
   const [pageError, setPageError] = useState<string | null>(null);
   const [sentTones, setSentTones] = useState('');
   const [repeatDialWarning, setRepeatDialWarning] = useState<LastDialDto | null>(null);
+  // What the Recall button redials: the last number this line dialled, from
+  // this browser at first and from the call log once it has loaded.
+  const [lastDialed, setLastDialed] = useState<LastDialDto | null>(readLastDialed);
   const [recordCall, setRecordCall] = useState<boolean>(() =>
     readBooleanPreference(RECORD_CALLS_STORAGE_KEY),
   );
@@ -200,6 +232,30 @@ export function DialPage() {
     refetchInterval: 60_000,
     refetchOnWindowFocus: false,
   });
+  // Recall works from this browser's copy first; the call log fills it in on a
+  // fresh browser. One indexed read, and it never blocks the dialler.
+  const lastDialedLookup = useQuery({
+    queryKey: ['numbers', numberId, 'last-dialed'],
+    queryFn: () => api.calls.lastDialed(numberId!),
+    enabled: Boolean(numberId),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  useEffect(() => {
+    const fromLog = lastDialedLookup.data;
+    if (!fromLog) return;
+    setLastDialed((prev) => {
+      if (
+        prev &&
+        new Date(prev.lastDialedAt).getTime() >= new Date(fromLog.lastDialedAt).getTime()
+      ) {
+        return prev;
+      }
+      writeLastDialed(fromLog);
+      return fromLog;
+    });
+  }, [lastDialedLookup.data]);
   const inCallMode =
     voice.active ||
     voice.canSendDigits ||
@@ -452,6 +508,16 @@ export function DialPage() {
       });
       if (!call) outboundCallRef.current = null;
       activeCallRef.current = call;
+      if (call) {
+        // Recall redials this number without asking the API first.
+        const dialed: LastDialDto = {
+          callId: '',
+          destinationNumber,
+          lastDialedAt: new Date().toISOString(),
+        };
+        setLastDialed(dialed);
+        writeLastDialed(dialed);
+      }
       if (call && prepared.current) {
         const intent = prepared.current;
         const browserRecorded =
@@ -492,6 +558,15 @@ export function DialPage() {
     await placeCall();
   }
 
+  /**
+   * Recall: dial the number that was dialled last, with no lookup in between —
+   * the caller already decided this call is wanted, so no repeat-call warning.
+   */
+  async function handleRecall() {
+    if (!lastDialed) return;
+    await placeCall(lastDialed.destinationNumber, { skipRepeatWarning: true });
+  }
+
   // The sheet dialer's Next during a call: hang up, then call the next row as
   // soon as the line is free (the effect below).
   const pendingSheetDial = useRef<string | null>(null);
@@ -502,14 +577,16 @@ export function DialPage() {
       return;
     }
     setDestination(e164);
-    void placeCall(e164);
+    // Next names the row, so the number has been chosen deliberately: asking
+    // "you called this before?" would stop a run of calls on every revisit.
+    void placeCall(e164, { skipRepeatWarning: true });
   }
   useEffect(() => {
     if (inCallMode || !pendingSheetDial.current) return;
     const next = pendingSheetDial.current;
     pendingSheetDial.current = null;
     setDestination(next);
-    void placeCall(next);
+    void placeCall(next, { skipRepeatWarning: true });
     // placeCall is recreated every render; only the end of the call matters here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inCallMode]);
@@ -804,7 +881,38 @@ export function DialPage() {
           >
             Paste
           </button>
+          <button
+            type="button"
+            onClick={() => void handleRecall()}
+            disabled={
+              !lastDialed ||
+              !selectedNumber.data ||
+              submitting ||
+              inCallMode ||
+              voice.micPermission === 'denied' ||
+              voice.reconnecting ||
+              voice.recoveryFailed
+            }
+            aria-label={
+              lastDialed ? `Recall ${formatPhone(lastDialed.destinationNumber)}` : 'Recall'
+            }
+            title={
+              lastDialed
+                ? `Call ${formatPhone(lastDialed.destinationNumber)} again — the last number dialled`
+                : 'Dials the last number this line called'
+            }
+            className="rounded border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-900 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Recall
+          </button>
         </div>
+        {lastDialed && (
+          <p className="mt-2 text-xs text-slate-500">
+            Recall dials{' '}
+            <span className="font-mono">{formatPhone(lastDialed.destinationNumber)}</span>, the last
+            number this line called.
+          </p>
+        )}
         {isUk && (
           <p className="mt-2 text-xs text-slate-500">
             UK dialing: paste a number to convert it to +44 and call immediately.

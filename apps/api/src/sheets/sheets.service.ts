@@ -79,10 +79,26 @@ const FOLLOW_UP_DELAY_MS = 48 * 60 * 60 * 1000;
 // A school already emailed this recently doesn't get a second cold email.
 const RECENT_EMAIL_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const STATE_TTL_MS = 15 * 60_000;
+// A tab's header row and cells, kept so a status push (and the Dial page's
+// dial list) does not pay for two Google reads every time. Five minutes is a
+// compromise: recent enough that a number added in the browser is found, long
+// enough that a run of calls from one tab only reads it once.
+const SHEET_SNAPSHOT_TTL_MS = 5 * 60_000;
+const SHEET_SNAPSHOT_LIMIT = 6;
 
 type OAuthState = { u: string; exp: number; n: string };
 export type Cell = string | number | boolean | null | undefined;
 export type Row = Cell[];
+
+/** One read of a tab: its dimensions, header row and every cell. */
+interface SheetSnapshot {
+  at: number;
+  sheetId: number;
+  columnCount: number;
+  headers: string[];
+  cols: Columns;
+  rows: Row[];
+}
 
 export class SheetsUnavailableError extends Error {
   constructor(msg: string) {
@@ -97,6 +113,10 @@ export class SheetsService {
   private readonly accessTokens = new Map<string, { token: string; expiresAt: number }>();
   // Tabs read for the email sweeps: one read serves every email a sweep sends from a tab.
   private readonly tabCache = new Map<string, { at: number; rows: RowData[] }>();
+  // Tabs read for status pushes and the dial list, keyed by spreadsheet + tab.
+  private readonly snapshots = new Map<string, SheetSnapshot>();
+  // Parallel dial-list/push requests share one in-flight read of the same tab.
+  private readonly snapshotReads = new Map<string, Promise<SheetSnapshot>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -239,10 +259,7 @@ export class SheetsService {
     sheetTitle: string,
   ): Promise<SheetDialListDto> {
     const token = await this.getAccessToken(userId);
-    const tab = (await this.fetchTabs(token, spreadsheetId)).find((t) => t.title === sheetTitle);
-    if (!tab) throw new NotFoundException(`Tab "${sheetTitle}" no longer exists.`);
-    const rows = await this.fetchRows(token, spreadsheetId, sheetTitle);
-    const cols = findColumns((rows[0] ?? []).map(normalizeHeader));
+    const { cols, rows } = await this.snapshot(token, spreadsheetId, sheetTitle);
     if (cols.phone === -1) return { sheetTitle, phoneColumn: null, rows: [] };
     const out: SheetDialListDto['rows'] = [];
     for (let i = 1; i < rows.length; i++) {
@@ -259,10 +276,107 @@ export class SheetsService {
     return { sheetTitle, phoneColumn: columnLetter(cols.phone + 1), rows: out };
   }
 
+  // ── Tab snapshots ─────────────────────────────────────────────────────────
+
+  private snapshotKey(spreadsheetId: string, sheetTitle: string): string {
+    return `${spreadsheetId}|${sheetTitle}`;
+  }
+
+  /**
+   * A recent read of the tab, or a fresh one. Both the dial list and a status
+   * push work from it, so a run of calls reads the tab once instead of twice
+   * per call. The tab's list of tabs and its cells are read together: one round
+   * trip's worth of latency instead of two.
+   */
+  private async snapshot(
+    token: string,
+    spreadsheetId: string,
+    sheetTitle: string,
+  ): Promise<SheetSnapshot> {
+    const key = this.snapshotKey(spreadsheetId, sheetTitle);
+    const cached = this.snapshots.get(key);
+    if (cached && Date.now() - cached.at < SHEET_SNAPSHOT_TTL_MS) return cached;
+
+    const inFlight = this.snapshotReads.get(key);
+    if (inFlight) return inFlight;
+
+    const read = (async () => {
+      const [tabs, rows] = await Promise.all([
+        this.fetchTabs(token, spreadsheetId),
+        this.fetchRows(token, spreadsheetId, sheetTitle),
+      ]);
+      const tab = tabs.find((t) => t.title === sheetTitle);
+      if (!tab) throw new NotFoundException(`Tab "${sheetTitle}" no longer exists.`);
+      const headers = (rows[0] ?? []).map(normalizeHeader);
+      const snapshot: SheetSnapshot = {
+        at: Date.now(),
+        sheetId: tab.sheetId,
+        columnCount: tab.columnCount,
+        headers,
+        cols: findColumns(headers),
+        rows,
+      };
+      this.rememberSnapshot(key, snapshot);
+      return snapshot;
+    })().finally(() => this.snapshotReads.delete(key));
+
+    this.snapshotReads.set(key, read);
+    return read;
+  }
+
+  private rememberSnapshot(key: string, snapshot: SheetSnapshot): void {
+    this.snapshots.delete(key);
+    this.snapshots.set(key, snapshot);
+    while (this.snapshots.size > SHEET_SNAPSHOT_LIMIT) {
+      const oldest = this.snapshots.keys().next().value;
+      if (oldest === undefined) break;
+      this.snapshots.delete(oldest);
+    }
+  }
+
+  /**
+   * Record the cell a push just wrote in the cached copy, so correcting a status
+   * one call after another does not need the tab read again.
+   */
+  private patchSnapshotStatus(
+    spreadsheetId: string,
+    sheetTitle: string,
+    rowIndex: number,
+    column: number,
+    cellValue: string,
+    wroteHeader: boolean,
+  ): void {
+    const snapshot = this.snapshots.get(this.snapshotKey(spreadsheetId, sheetTitle));
+    if (!snapshot) return;
+    const row = snapshot.rows[rowIndex - 1];
+    if (row) row[column] = cellValue;
+    if (wroteHeader) {
+      // A Status column the tab did not have: its header is part of the tab now.
+      const header = (snapshot.rows[0] ??= []);
+      header[column] = STATUS_HEADER;
+      snapshot.headers[column] = normalizeHeader(STATUS_HEADER);
+      snapshot.cols = findColumns(snapshot.headers);
+      snapshot.columnCount = Math.max(snapshot.columnCount, column + 1);
+    }
+    snapshot.at = Date.now();
+  }
+
   // ── Post-call push ────────────────────────────────────────────────────────
 
+  /**
+   * Write one call's outcome into the lead's Status cell.
+   *
+   * This is on the Dial page's "choose a status" path, so it is built for
+   * latency: the tab comes from the cached snapshot (a warm push makes one
+   * Google request, the write, not three reads and a write), the time zone and
+   * the school profile are resolved while the caller waits, and the sheet write
+   * runs alongside the follow-up bookkeeping instead of before it.
+   */
   async pushCallResult(userId: string, dto: PushCallResultDto): Promise<SheetsStatusDto> {
-    const conn = await this.prisma.googleSheetsConnection.findUnique({ where: { userId } });
+    const conn = await this.prisma.googleSheetsConnection.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
     if (!conn) throw new SheetsUnavailableError('Google Sheets is not connected.');
     const token = await this.getAccessToken(userId);
 
@@ -270,15 +384,9 @@ export class SheetsService {
     if (!target)
       throw new SheetsUnavailableError(`"${dto.destinationE164}" is not a US/UK number.`);
 
-    const tab = (await this.fetchTabs(token, dto.spreadsheetId)).find(
-      (t) => t.title === dto.sheetTitle,
-    );
-    if (!tab) throw new NotFoundException(`Tab "${dto.sheetTitle}" no longer exists.`);
-    const rows = await this.fetchRows(token, dto.spreadsheetId, dto.sheetTitle);
-    const headers = (rows[0] ?? []).map(normalizeHeader);
+    const snapshot = await this.snapshot(token, dto.spreadsheetId, dto.sheetTitle);
+    const { rows, headers, cols } = snapshot;
     if (headers.length === 0) throw new NotFoundException(`"${dto.sheetTitle}" has no header row.`);
-
-    const cols = findColumns(headers);
     if (cols.phone === -1) {
       throw new NotFoundException(`No "phoneNumber" column in row 1 of "${dto.sheetTitle}".`);
     }
@@ -296,21 +404,17 @@ export class SheetsService {
     const row = rows[rowIdx] ?? [];
 
     const statusCol = cols.status !== -1 ? cols.status : firstEmptyColumn(rows);
-    if (statusCol + 1 > tab.columnCount) {
-      await this.appendColumns(
-        token,
-        dto.spreadsheetId,
-        tab.sheetId,
-        statusCol + 1 - tab.columnCount,
-      );
-    }
-
     const callEndedAt = new Date(dto.callEndedAt);
-    const { timeZone, source } = await this.tz.resolve(rowAddress(row, cols), dto.destinationE164);
     const schoolName = cols.school !== -1 ? text(row[cols.school]).trim() || null : null;
-    // The three sentences come from the profile the worker built for this row
-    // (programmes, instructors, timetable), never from anything fetched here.
-    const profile = await this.findSchoolProfile(userId, dto, rowIdx + 1, cols, row);
+    // Everything the cell needs is independent of the write, so it is all
+    // resolved at once: the lead's time zone, the worker's profile sentences and
+    // the follow-up decision (three database round trips in a row before).
+    const [zone, profile, contactFormUrl] = await Promise.all([
+      this.tz.resolve(rowAddress(row, cols), dto.destinationE164),
+      this.findSchoolProfile(userId, dto, rowIdx + 1, cols, row),
+      Promise.resolve(cols.contactForm !== -1 ? text(row[cols.contactForm]).trim() || null : null),
+    ]);
+    const { timeZone, source } = zone;
     const personalisation = personaliseStatus({
       tags: dto.orderedTags,
       profile,
@@ -336,70 +440,57 @@ export class SheetsService {
         values: [[STATUS_HEADER]],
       });
     }
-    // RAW so a note starting with "=" or "+" stays text.
-    await this.google(
-      token,
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(dto.spreadsheetId)}/values:batchUpdate`,
-      'write status',
-      { method: 'POST', body: { valueInputOption: 'RAW', data } },
+    // The write and the follow-up bookkeeping wait on different services, so
+    // they run together. The write's promise is never left floating, so a
+    // rejection here can only surface as this request's error.
+    const write = (
+      statusCol + 1 > snapshot.columnCount
+        ? this.appendColumns(
+            token,
+            dto.spreadsheetId,
+            snapshot.sheetId,
+            statusCol + 1 - snapshot.columnCount,
+          )
+        : Promise.resolve()
+    ).then(() =>
+      // RAW so a note starting with "=" or "+" stays text.
+      this.google(
+        token,
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(dto.spreadsheetId)}/values:batchUpdate`,
+        'write status',
+        { method: 'POST', body: { valueInputOption: 'RAW', data } },
+      ),
     );
-
-    const contactFormUrl =
-      cols.contactForm !== -1 ? text(row[cols.contactForm]).trim() || null : null;
-    // Every address in the email cell: the follow-up goes to all of them.
-    const email = await this.planFollowUp(
-      conn.id,
-      dto,
-      extractEmails(text(row[cols.email])),
-      contactFormUrl,
-    );
-    const dueAt = ['PENDING', 'MANUAL', 'WAITING_RESEARCH'].includes(email.status)
-      ? new Date(Math.max(callEndedAt.getTime() + FOLLOW_UP_DELAY_MS, Date.now()))
-      : null;
     const bookedDemo = dto.orderedTags.includes('Booked a demo');
+    const followUp = this.logPush({
+      connectionId: conn.id,
+      dto,
+      rowIdx,
+      headers,
+      row,
+      // Every address in the email cell: the follow-up goes to all of them.
+      recipients: extractEmails(text(row[cols.email])),
+      cellValue,
+      personalisation,
+      timeZone,
+      schoolName,
+      contactFormUrl,
+      callEndedAt,
+      bookedDemo,
+    });
 
-    // An overwrite replaces the earlier outcome, so its unsent email goes too.
-    // A sequence that has already started keeps going (the new push doesn't
-    // email them again), unless they booked a demo: then it stops.
-    await this.prisma.$transaction([
-      this.prisma.sheetsPushLog.updateMany({
-        where: {
-          connectionId: conn.id,
-          destinationE164: dto.destinationE164,
-          emailStatus: { in: ['PENDING', 'MANUAL', 'WAITING_RESEARCH', 'FORM_PREPARING'] },
-          ...(bookedDemo ? {} : { emailSentAt: null }),
-        },
-        data: {
-          emailStatus: 'CANCELLED',
-          emailError: bookedDemo ? 'Booked a demo; sequence stopped.' : 'Replaced by a newer push.',
-        },
-      }),
-      this.prisma.sheetsPushLog.create({
-        data: {
-          connectionId: conn.id,
-          spreadsheetId: dto.spreadsheetId,
-          sheetTitle: dto.sheetTitle,
-          rowIndex: rowIdx + 1,
-          destinationE164: dto.destinationE164,
-          callerE164: dto.callerE164,
-          tags: dto.orderedTags,
-          customNote: dto.customNote?.trim() || null,
-          cellValue,
-          ...(personalisation.sentences.length
-            ? { personalisation: personalisation.sentences }
-            : {}),
-          timeZone,
-          schoolName,
-          emailStatus: email.status,
-          emailTo: email.to,
-          emailTemplate: email.template,
-          emailDueAt: dueAt,
-          contactFormUrl: !email.to ? contactFormUrl : null,
-          rowData: rowRecord(headers, row) as Prisma.InputJsonValue,
-          callEndedAt,
-        },
-      }),
-    ]);
+    const [, { email, dueAt }] = await Promise.all([write, followUp]);
+
+    // The cached tab now holds what was written, so re-picking a status for the
+    // same lead overwrites the cell without reading the tab again.
+    this.patchSnapshotStatus(
+      dto.spreadsheetId,
+      dto.sheetTitle,
+      rowIdx + 1,
+      statusCol,
+      cellValue,
+      cols.status === -1,
+    );
 
     return {
       spreadsheetId: dto.spreadsheetId,
@@ -417,6 +508,87 @@ export class SheetsService {
       emailDueAt: dueAt?.toISOString() ?? null,
       emailNote: email.note,
     };
+  }
+
+  /**
+   * Decide the follow-up email and record the push: the row that was written,
+   * what it says and when the lead's email is due.
+   */
+  private async logPush(input: {
+    connectionId: string;
+    dto: PushCallResultDto;
+    rowIdx: number;
+    headers: string[];
+    row: Row;
+    recipients: readonly string[];
+    cellValue: string;
+    personalisation: ReturnType<typeof personaliseStatus>;
+    timeZone: string;
+    schoolName: string | null;
+    contactFormUrl: string | null;
+    callEndedAt: Date;
+    bookedDemo: boolean;
+  }): Promise<{
+    email: Awaited<ReturnType<SheetsService['planFollowUp']>>;
+    dueAt: Date | null;
+  }> {
+    const { connectionId, dto, callEndedAt } = input;
+    const email = await this.planFollowUp(
+      connectionId,
+      dto,
+      input.recipients,
+      input.contactFormUrl,
+    );
+    const dueAt = ['PENDING', 'MANUAL', 'WAITING_RESEARCH'].includes(email.status)
+      ? new Date(Math.max(callEndedAt.getTime() + FOLLOW_UP_DELAY_MS, Date.now()))
+      : null;
+
+    // An overwrite replaces the earlier outcome, so its unsent email goes too.
+    // A sequence that has already started keeps going (the new push doesn't
+    // email them again), unless they booked a demo: then it stops.
+    await this.prisma.$transaction([
+      this.prisma.sheetsPushLog.updateMany({
+        where: {
+          connectionId,
+          destinationE164: dto.destinationE164,
+          emailStatus: { in: ['PENDING', 'MANUAL', 'WAITING_RESEARCH', 'FORM_PREPARING'] },
+          ...(input.bookedDemo ? {} : { emailSentAt: null }),
+        },
+        data: {
+          emailStatus: 'CANCELLED',
+          emailError: input.bookedDemo
+            ? 'Booked a demo; sequence stopped.'
+            : 'Replaced by a newer push.',
+        },
+      }),
+      this.prisma.sheetsPushLog.create({
+        data: {
+          connectionId,
+          spreadsheetId: dto.spreadsheetId,
+          sheetTitle: dto.sheetTitle,
+          rowIndex: input.rowIdx + 1,
+          destinationE164: dto.destinationE164,
+          callerE164: dto.callerE164,
+          tags: dto.orderedTags,
+          customNote: dto.customNote?.trim() || null,
+          cellValue: input.cellValue,
+          ...(input.personalisation.sentences.length
+            ? { personalisation: input.personalisation.sentences }
+            : {}),
+          timeZone: input.timeZone,
+          schoolName: input.schoolName,
+          emailStatus: email.status,
+          emailTo: email.to,
+          emailTemplate: email.template,
+          emailDueAt: dueAt,
+          contactFormUrl: !email.to ? input.contactFormUrl : null,
+          rowData: rowRecord(input.headers, input.row) as Prisma.InputJsonValue,
+          callEndedAt,
+        },
+      }),
+    ]);
+
+    return { email, dueAt };
   }
 
   /**

@@ -72,6 +72,19 @@ function handleAuthFailure(status: number): void {
   }
 }
 
+/**
+ * The browser's IANA time zone, e.g. "Europe/Vienna". The API picks the Twilio
+ * voice edge from it, so a caller in the EU does not have their audio relayed
+ * through the United States.
+ */
+export function browserTimeZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 interface RequestOptions {
   timeoutMs?: number;
   query?: Record<string, string | number | boolean | undefined>;
@@ -101,19 +114,53 @@ function buildQuery(query: RequestOptions['query']): string {
   return qs ? `?${qs}` : '';
 }
 
+/**
+ * A request that never reached the API: the timeout fired or the network was
+ * down. The browser's own wording ("signal timed out") tells the user nothing,
+ * so it is replaced with what happened and what to do about it.
+ */
+function transportError(err: unknown, what: string, timeoutMs?: number): ApiError {
+  const name = err instanceof Error ? err.name : '';
+  const timedOut = name === 'AbortError' || name === 'TimeoutError';
+  if (timedOut) {
+    const seconds = timeoutMs ? ` after ${Math.round(timeoutMs / 1000)}s` : '';
+    return new ApiError(
+      0,
+      `The API did not answer${seconds} (${what}). It may still be waking up; try again in a moment.`,
+    );
+  }
+  const detail = err instanceof Error && err.message ? ` ${err.message}` : '';
+  return new ApiError(0, `Could not reach the API (${what}).${detail}`);
+}
+
+async function send(url: string, init: RequestInit, what: string, timeoutMs?: number) {
+  try {
+    return await fetch(url, {
+      ...init,
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+    });
+  } catch (err) {
+    throw transportError(err, what, timeoutMs);
+  }
+}
+
 export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
 
-  const res = await fetch(`${BASE_URL}${path}${buildQuery(opts.query)}`, {
-    method: opts.method ?? 'GET',
-    credentials: 'include',
-    headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
-  });
+  const res = await send(
+    `${BASE_URL}${path}${buildQuery(opts.query)}`,
+    {
+      method: opts.method ?? 'GET',
+      credentials: 'include',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    },
+    `${opts.method ?? 'GET'} ${path}`,
+    opts.timeoutMs,
+  );
 
   if (!res.ok) {
     let payload: unknown = null;
@@ -149,13 +196,17 @@ export async function requestUpload<T>(
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`${BASE_URL}${path}${buildQuery(opts.query)}`, {
-    method: 'POST',
-    credentials: 'include',
-    headers,
-    body: file,
-    ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
-  });
+  const res = await send(
+    `${BASE_URL}${path}${buildQuery(opts.query)}`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: file,
+    },
+    `POST ${path}`,
+    opts.timeoutMs,
+  );
 
   if (!res.ok) {
     let payload: unknown = null;
@@ -179,11 +230,15 @@ export async function requestBlob(path: string): Promise<Blob> {
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method: 'GET',
-    credentials: 'include',
-    headers,
-  });
+  const res = await send(
+    `${BASE_URL}${path}`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers,
+    },
+    `GET ${path}`,
+  );
 
   if (!res.ok) {
     let message = `GET ${path} failed: ${res.status}`;
@@ -297,6 +352,11 @@ export const api = {
     lastDial: (numberId: string, destination: string) =>
       request<LastDialDto | null>(`/numbers/${numberId}/last-dial`, {
         query: { destination },
+      }),
+    // The number this line dialled most recently, for the Recall button.
+    lastDialed: (numberId: string) =>
+      request<LastDialDto | null>(`/numbers/${numberId}/last-dialed`, {
+        timeoutMs: 8_000,
       }),
     outboundAnalytics: (numberId: string, days = 30) =>
       request<OutboundCallAnalyticsDto>(`/numbers/${numberId}/calls/analytics`, {
@@ -414,12 +474,20 @@ export const api = {
         query: numberId ? { numberId } : undefined,
       }),
     deviceConfig: () =>
-      request<Record<string, unknown>>('/voice/device-config', { timeoutMs: 10_000 }),
+      request<Record<string, unknown>>('/voice/device-config', {
+        // The browser's own zone decides which Twilio edge carries the call's
+        // audio; sent as the nearest-edge hint rather than guessed server-side.
+        query: { tz: browserTimeZone() },
+        timeoutMs: 10_000,
+      }),
     prepareOutbound: (selectedNumberId: string, destinationNumber: string, recordCall?: boolean) =>
       request<OutboundCallPreparationDto>('/calls/prepare-outbound', {
         method: 'POST',
         body: { selectedNumberId, destinationNumber, recordCall },
-        timeoutMs: 10_000,
+        // The status push and the call itself are quick, but a cold API (or a
+        // slow Twilio number check) must not fail the call with "signal timed
+        // out" while it is still working.
+        timeoutMs: 30_000,
       }),
   },
 

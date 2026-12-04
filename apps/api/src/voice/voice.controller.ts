@@ -69,8 +69,8 @@ export class VoiceController {
   }
 
   @Get('voice/device-config')
-  deviceConfig() {
-    return this.voice.getDeviceConfig();
+  deviceConfig(@Query('tz') tz?: string) {
+    return this.voice.getDeviceConfig(typeof tz === 'string' ? tz : undefined);
   }
 
   @Get('voice/numbers/:numberId/recording-preference')

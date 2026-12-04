@@ -432,4 +432,20 @@ describe('VoiceService.getDeviceConfig', () => {
     expect(config.tokenRefreshMs).toBe(60_000);
     expect(config.maxCallSignalingTimeoutMs).toBe(30_000);
   });
+
+  it('gives a caller in the U.S. the U.S. edge', () => {
+    const { service } = buildService();
+    expect(service.getDeviceConfig('America/Denver').edge[0]).toBe('ashburn');
+  });
+
+  it('gives a caller in Austria the European edge', () => {
+    const { service } = buildService();
+    // The callee may be in Texas; the caller's own audio must still cross the
+    // Atlantic on Twilio's backbone, not twice over the public internet.
+    expect(service.getDeviceConfig('Europe/Vienna').edge).toEqual([
+      'frankfurt',
+      'dublin',
+      'ashburn',
+    ]);
+  });
 });

@@ -192,6 +192,31 @@ export class CallsService {
   }
 
   /**
+   * The number this line dialled most recently, whatever it was: what the Dial
+   * page's Recall button redials. A single indexed read, so the button is ready
+   * as soon as the page is.
+   */
+  async findLastDialed(actor: ActorContext, numberId: string): Promise<LastDialDto | null> {
+    const phoneNumber = await this.assertOwnership(actor, numberId);
+    const call = await this.prisma.call.findFirst({
+      where: {
+        phoneNumberId: phoneNumber.id,
+        direction: CallDirection.OUTBOUND,
+        destinationE164: { not: null },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, destinationE164: true, startedAt: true, createdAt: true },
+    });
+    if (!call?.destinationE164) return null;
+
+    return {
+      callId: call.id,
+      destinationNumber: call.destinationE164,
+      lastDialedAt: (call.startedAt ?? call.createdAt).toISOString(),
+    };
+  }
+
+  /**
    * Summarize the operational results of calls made from a single number.
    * This reads the application's webhook-backed call log, keeping analytics
    * off the synchronous Twilio and browser dialing paths.

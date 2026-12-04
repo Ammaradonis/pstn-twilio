@@ -52,6 +52,17 @@ vi.mock('../lib/browser-recordings', () => ({
   recordCallInBrowser: (call: unknown, meta: unknown) => browserRecordingMock.record(call, meta),
 }));
 
+// Ringback is real audio; the hook's job is only to start and stop it.
+const ringbackMock = vi.hoisted(() => ({
+  start: vi.fn(),
+  stop: vi.fn(),
+}));
+
+vi.mock('../lib/outbound-ringback', () => ({
+  startOutboundRingback: () => ringbackMock.start(),
+  stopOutboundRingback: () => ringbackMock.stop(),
+}));
+
 vi.mock('@twilio/voice-sdk', () => {
   class Device {
     state: 'destroyed' | 'unregistered' | 'registering' | 'registered' = 'unregistered';
@@ -905,6 +916,62 @@ describe('useVoiceDevice', () => {
       },
     });
     expect(mediaMock.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('rings back while an outgoing call is not yet answered', async () => {
+    render(<Harness onChange={(voice) => (current = voice)} />);
+    await act(async () => {
+      await current!.init();
+    });
+    const device = voiceSdkMock.instances[0]!;
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    device.connect.mockReturnValue({ on: vi.fn((event, handler) => handlers.set(event, handler)) });
+
+    await act(async () => {
+      await current!.makeCall('pn1', '+15304419961');
+    });
+
+    // Twilio keeps the browser's leg unanswered until the callee picks up, so
+    // without this the caller hears silence for the whole ring.
+    expect(ringbackMock.start).toHaveBeenCalledTimes(1);
+
+    act(() => handlers.get('accept')?.());
+    expect(current!.connectionState).toBe('open');
+    expect(ringbackMock.stop).toHaveBeenCalled();
+
+    act(() => handlers.get('disconnect')?.());
+    ringbackMock.start.mockClear();
+    await act(async () => {
+      await current!.makeCall('pn1', '+15304419961');
+    });
+    // The next call rings back too.
+    expect(ringbackMock.start).toHaveBeenCalledTimes(1);
+    act(() => handlers.get('disconnect')?.());
+    expect(ringbackMock.stop).toHaveBeenCalled();
+  });
+
+  it('connects anyway when the previous call is still closing on the device', async () => {
+    render(<Harness onChange={(voice) => (current = voice)} />);
+    await act(async () => {
+      await current!.init();
+    });
+    const device = voiceSdkMock.instances[0]!;
+    const call = { on: vi.fn() };
+    // "Hang up & next" reaches connect before the SDK has let go of the last
+    // call; the SDK then refuses with "A Call is already active".
+    device.connect
+      .mockImplementationOnce(() => {
+        throw new Error('A Call is already active');
+      })
+      .mockReturnValue(call);
+
+    await act(async () => {
+      await current!.makeCall('pn1', '+15304419961');
+    });
+
+    expect(device.connect).toHaveBeenCalledTimes(2);
+    expect(current!.active).toBe(true);
+    expect(current!.error).toBeNull();
   });
 
   it('cleans up 31603, stays registered, and ignores the declined call after a new call starts', async () => {

@@ -21,6 +21,8 @@ import { RECORD_INBOUND_TAG, recordsInboundCalls } from '../recordings/inbound-r
 import { RedisService } from '../redis/redis.service';
 import { TwilioService } from '../twilio/twilio.service';
 
+import { edgesForTimeZone } from './voice-edges';
+
 const TOKEN_TTL_SECONDS = 60 * 60; // 1 hour
 const TOKEN_CLOCK_SKEW_SECONDS = 5 * 60;
 // 5 minutes: covers slow-network Device.connect() negotiation, Twilio webhook
@@ -112,12 +114,17 @@ export class VoiceService implements OnModuleInit, OnModuleDestroy {
     return { identity: this.twilio.voiceIdentity(actor.userId) };
   }
 
-  getDeviceConfig() {
+  /**
+   * The Voice SDK's Device options. `timeZone` is the browser's own IANA zone:
+   * the signaling and media edge is picked from it so an EU caller's audio
+   * enters Twilio in Frankfurt instead of crossing the Atlantic twice.
+   */
+  getDeviceConfig(edgeTimeZone?: string) {
     return {
       // Opus first: its forward error correction and jitter tolerance keep
       // audio from breaking up on lossy networks, where PCMU leaves gaps.
       codecPreferences: ['opus', 'pcmu'],
-      edge: ['frankfurt', 'dublin', 'ashburn'],
+      edge: edgesForTimeZone(edgeTimeZone),
       dscp: true,
       // Twilio Voice SDK levels are 0=trace, 1=debug, 2=info, 3=warn, 4=error.
       logLevel: 3,
@@ -139,13 +146,19 @@ export class VoiceService implements OnModuleInit, OnModuleDestroy {
     if (!phoneNumber.active) {
       throw new BadRequestException('Selected number is inactive');
     }
-    await this.assertTwilioCallerIdUsable(actor, phoneNumber);
     const destinationNumber = normalizeDialablePhoneNumber(input.destinationNumber);
     if (!destinationNumber) {
       throw new BadRequestException('Destination must be E.164');
     }
     const identity = this.twilio.voiceIdentity(actor.userId);
-    await this.ensureVoiceIdentity(actor.userId, identity);
+    // The caller ID check may be a Twilio REST call and the identity upsert is a
+    // database write: both are independent, so the call setup waits for one
+    // round trip instead of two. This is on the "Next" path, where every
+    // hundred milliseconds is heard as ringing.
+    await Promise.all([
+      this.assertTwilioCallerIdUsable(actor, phoneNumber),
+      this.ensureVoiceIdentity(actor.userId, identity),
+    ]);
     const recordCall = input.recordCall ?? true;
 
     const intent = await this.prisma.outboundCallIntent.create({
@@ -160,18 +173,28 @@ export class VoiceService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    await this.audit.log({
-      userId: actor.userId,
-      action: 'voice.outbound_prepared',
-      entityType: 'OutboundCallIntent',
-      entityId: intent.id,
-      ipAddress: actor.ipAddress,
-      userAgent: actor.userAgent,
-      metadata: {
-        numberId: phoneNumber.id,
-        destinationNumber,
-        recordCall,
-      },
+    // The audit trail must not delay the call: a failed write is logged, not
+    // returned to the browser.
+    void Promise.resolve(
+      this.audit.log({
+        userId: actor.userId,
+        action: 'voice.outbound_prepared',
+        entityType: 'OutboundCallIntent',
+        entityId: intent.id,
+        ipAddress: actor.ipAddress,
+        userAgent: actor.userAgent,
+        metadata: {
+          numberId: phoneNumber.id,
+          destinationNumber,
+          recordCall,
+        },
+      }),
+    ).catch((err: unknown) => {
+      this.logger.warn(
+        `Audit write for prepared call ${intent.id} failed: ${
+          err instanceof Error ? err.message : 'unknown'
+        }`,
+      );
     });
 
     return {

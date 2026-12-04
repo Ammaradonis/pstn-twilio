@@ -296,6 +296,54 @@ describe('CallsService.findLastDial', () => {
   });
 });
 
+describe('CallsService.findLastDialed', () => {
+  it('returns the newest outbound destination, whatever it was', async () => {
+    const createdAt = new Date('2026-11-02T09:15:00.000Z');
+    const prisma = {
+      phoneNumber: { findUnique: vi.fn().mockResolvedValue({ id: 'pn1', userId: 'u1' }) },
+      call: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'c9',
+          destinationE164: '+15125550101',
+          startedAt: null,
+          createdAt,
+        }),
+      },
+    };
+    const { service } = buildService({ prisma });
+
+    const result = await service.findLastDialed({ userId: 'u1', role: UserRole.OWNER }, 'pn1');
+
+    // One indexed read, and only the columns Recall needs.
+    expect(prisma.call.findFirst).toHaveBeenCalledWith({
+      where: {
+        phoneNumberId: 'pn1',
+        direction: CallDirection.OUTBOUND,
+        destinationE164: { not: null },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, destinationE164: true, startedAt: true, createdAt: true },
+    });
+    expect(result).toEqual({
+      callId: 'c9',
+      destinationNumber: '+15125550101',
+      lastDialedAt: createdAt.toISOString(),
+    });
+  });
+
+  it('is null before the line has dialled anything', async () => {
+    const prisma = {
+      phoneNumber: { findUnique: vi.fn().mockResolvedValue({ id: 'pn1', userId: 'u1' }) },
+      call: { findFirst: vi.fn().mockResolvedValue(null) },
+    };
+    const { service } = buildService({ prisma });
+
+    await expect(
+      service.findLastDialed({ userId: 'u1', role: UserRole.OWNER }, 'pn1'),
+    ).resolves.toBeNull();
+  });
+});
+
 describe('CallsService.listVoicemail', () => {
   it('returns voicemail recordings across provisioned numbers', async () => {
     const createdAt = new Date('2026-05-19T00:00:00Z');

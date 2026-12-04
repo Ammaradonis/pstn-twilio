@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { api } from '../lib/api-client';
 import { recordCallInBrowser } from '../lib/browser-recordings';
+import { startOutboundRingback, stopOutboundRingback } from '../lib/outbound-ringback';
 import { SendLimiter } from '../lib/send-limiter';
 
 type ConnectionState = 'idle' | 'pending' | 'ringing' | 'open' | 'closed';
@@ -585,6 +586,7 @@ function disposeCurrentDevice(resetState: boolean): void {
   runtime.generation += 1;
   runtime.callSequence += 1;
   runtime.intentionallyDestroyed = true;
+  stopOutboundRingback();
   runtime.wakeLockWanted = false;
   releaseScreenWakeLock();
   clearTimer(runtime.tokenRefreshTimer);
@@ -1097,6 +1099,14 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
   const sequence = ++runtime.callSequence;
   runtime.call = conn;
   void syncScreenWakeLock(true);
+  // Twilio keeps the browser's leg unanswered until the callee answers, so an
+  // outgoing call is silent until then. Ring back locally so the caller hears
+  // that the phone is ringing from the moment the call is placed.
+  const outgoing = Boolean(prepared);
+  if (outgoing) startOutboundRingback();
+  const stopRinging = () => {
+    if (outgoing) stopOutboundRingback();
+  };
   setRuntimeState({
     active: true,
     error: null,
@@ -1137,6 +1147,7 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
   });
   conn.on?.('accept', () => {
     if (runtime.call !== conn) return;
+    stopRinging();
     setRuntimeState({
       connectionState: 'open',
       active: true,
@@ -1146,6 +1157,7 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
   });
   const finish = () => {
     if (runtime.call !== conn) return;
+    stopRinging();
     releaseMicrophone();
     void syncScreenWakeLock(false);
     runtime.call = null;
@@ -1472,6 +1484,16 @@ async function makeVoiceCall(
     return null;
   }
   const generation = runtime.generation;
+  const device = runtime.device;
+
+  // The API authorises the call while the microphone is being opened, instead
+  // of one after the other: on the Dial page's "Next" both are what the caller
+  // waits through before the phone starts ringing.
+  const audioPromise = device ? prepareCallAudio(device) : null;
+  const audioRejection = audioPromise?.then(
+    () => null,
+    (err: unknown) => err as Error,
+  );
 
   let prepared;
   try {
@@ -1481,15 +1503,21 @@ async function makeVoiceCall(
       options.recordCall,
     );
   } catch (err) {
+    // Leave the microphone exactly as it was.
+    if (audioRejection) void audioRejection.then(() => releaseMicrophone());
     if (runtime.generation !== generation) return null;
     setRuntimeState({ error: err instanceof Error ? err.message : String(err) });
     return null;
   }
-  if (runtime.generation !== generation || runtime.signalingRecoveryPending) return null;
+  if (runtime.generation !== generation || runtime.signalingRecoveryPending) {
+    if (audioRejection) void audioRejection.then(() => releaseMicrophone());
+    return null;
+  }
   options.onPrepared?.(prepared);
 
-  const device = await ensureDeviceForOutbound(prepared.identity);
-  if (!device) {
+  const activeDevice = await ensureDeviceForOutbound(prepared.identity);
+  if (!activeDevice) {
+    if (audioRejection) void audioRejection.then(() => releaseMicrophone());
     setRuntimeState({
       error:
         'Voice device could not initialize with Twilio. Check the connection status and retry.',
@@ -1499,30 +1527,31 @@ async function makeVoiceCall(
   }
 
   try {
-    const audio = await prepareCallAudio(device);
-    if (runtime.device !== device) return null;
+    // A different Device (the identity changed with the selected number) means
+    // the microphone was prepared on the old one: prepare it again here.
+    let audio: MediaTrackConstraints;
+    if (activeDevice !== device || !audioPromise) {
+      if (audioRejection) void audioRejection.then(() => releaseMicrophone());
+      audio = await prepareCallAudio(activeDevice);
+    } else {
+      const audioError = await audioRejection;
+      if (audioError) throw audioError;
+      audio = await audioPromise;
+    }
+    if (runtime.device !== activeDevice) return null;
     if (runtime.signalingRecoveryPending) {
       releaseMicrophone();
       return null;
     }
-    const result = device.connect({
-      params: {
-        selectedNumberId: prepared.selectedNumberId,
-        destinationNumber: prepared.destinationNumber,
-        outboundIntentId: prepared.outboundIntentId,
-      },
-      audioConstraints: audio,
-      rtcConstraints: { audio },
-    });
-    const conn = isPromiseLike(result) ? await result : result;
-    if (runtime.device !== device) {
+    const conn = await connectOutgoing(activeDevice, prepared, audio);
+    if (runtime.device !== activeDevice) {
       conn.disconnect?.();
       return null;
     }
     attachCallListeners(conn, prepared);
     return conn;
   } catch (err) {
-    if (runtime.device !== device) return null;
+    if (runtime.device !== activeDevice) return null;
     const isDenied = isMicDeniedError(err);
     releaseMicrophone();
     setRuntimeState({
@@ -1534,6 +1563,49 @@ async function makeVoiceCall(
       scheduleReconnect();
     }
     return null;
+  }
+}
+
+// A Device still tearing down the call that was just hung up throws "A Call is
+// already active" if the next one is connected too quickly, which is exactly
+// what "Hang up & next" does. Wait for its calls to close, then connect.
+const DEVICE_IDLE_TIMEOUT_MS = 3_000;
+
+function activeDeviceCalls(device: VoiceDevice): number {
+  const calls = (device as VoiceDevice & { calls?: unknown }).calls;
+  return Array.isArray(calls) ? calls.length : 0;
+}
+
+async function waitForIdleDevice(device: VoiceDevice, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (activeDeviceCalls(device) > 0) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return true;
+}
+
+async function connectOutgoing(
+  device: VoiceDevice,
+  prepared: OutboundCallPreparationDto,
+  audio: MediaTrackConstraints,
+): Promise<VoiceCall> {
+  const params = {
+    selectedNumberId: prepared.selectedNumberId,
+    destinationNumber: prepared.destinationNumber,
+    outboundIntentId: prepared.outboundIntentId,
+  };
+  const connect = async () => {
+    const result = device.connect({ params, audioConstraints: audio, rtcConstraints: { audio } });
+    return isPromiseLike(result) ? await result : result;
+  };
+  await waitForIdleDevice(device, DEVICE_IDLE_TIMEOUT_MS);
+  try {
+    return await connect();
+  } catch (err) {
+    if (!(err instanceof Error) || !err.message.includes('A Call is already active')) throw err;
+    await waitForIdleDevice(device, DEVICE_IDLE_TIMEOUT_MS);
+    return connect();
   }
 }
 
@@ -1610,6 +1682,7 @@ function rejectIncomingCall(): void {
 
 function hangupCall(): void {
   try {
+    stopOutboundRingback();
     runtime.call?.disconnect?.();
     runtime.device?.disconnectAll?.();
   } catch (err) {

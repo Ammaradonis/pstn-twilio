@@ -132,6 +132,7 @@ vi.mock('../lib/api-client', () => {
     api: {
       calls: {
         lastDial: vi.fn().mockResolvedValue(null),
+        lastDialed: vi.fn().mockResolvedValue(null),
         outboundAnalytics: vi.fn(() => new Promise(() => {})),
       },
       numbers: {
@@ -204,6 +205,7 @@ describe('DialPage dialpad', () => {
     resetVoiceMock();
     window.localStorage.removeItem('pstn-twilio.record-calls');
     window.localStorage.removeItem('pstn-twilio.twilio-backup');
+    window.localStorage.removeItem('pstn-twilio.last-dialed');
     browserRecordingMock.supported = false;
     browserRecordingMock.record.mockClear();
     browserRecordingMock.setUploadSkipped.mockClear();
@@ -213,6 +215,8 @@ describe('DialPage dialpad', () => {
     vi.mocked(watchRecordingDownload).mockClear();
     vi.mocked(api.calls.lastDial).mockClear();
     vi.mocked(api.calls.lastDial).mockResolvedValue(null);
+    vi.mocked(api.calls.lastDialed).mockClear();
+    vi.mocked(api.calls.lastDialed).mockResolvedValue(null);
     vi.mocked(api.numbers.get).mockResolvedValue({
       phoneNumberE164: '+18776524532',
       country: 'US',
@@ -784,6 +788,61 @@ describe('DialPage dialpad', () => {
     expect(screen.getByRole('button', { name: 'Paste' })).toBeDisabled();
   });
 
+  describe('Recall', () => {
+    it('dials the last number this line called, with no lookup in between', async () => {
+      window.localStorage.setItem(
+        'pstn-twilio.last-dialed',
+        JSON.stringify({
+          callId: '',
+          destinationNumber: '+15125550101',
+          lastDialedAt: '2026-11-02T09:15:00.000Z',
+        }),
+      );
+      await renderDial();
+
+      fireEvent.click(screen.getByRole('button', { name: /^Recall/ }));
+
+      await waitFor(() =>
+        expect(voiceMock.current.makeCall).toHaveBeenCalledWith(
+          'pn1',
+          '+15125550101',
+          expect.anything(),
+        ),
+      );
+      // Deliberate redial: no "you called this before" question, no API wait.
+      expect(api.calls.lastDial).not.toHaveBeenCalled();
+      expect(screen.getByLabelText(/destination/i)).toHaveValue('+15125550101');
+      expect(screen.getByText(/the last number this line called/)).toBeInTheDocument();
+    });
+
+    it('fills in the last number from the call log on a fresh browser', async () => {
+      vi.mocked(api.calls.lastDialed).mockResolvedValue({
+        callId: 'c9',
+        destinationNumber: '+15125550102',
+        lastDialedAt: '2026-11-02T09:20:00.000Z',
+      });
+      await renderDial();
+
+      const recall = await screen.findByRole('button', { name: 'Recall +1 (512) 555-0102' });
+      await waitFor(() => expect(recall).toBeEnabled());
+      fireEvent.click(recall);
+
+      await waitFor(() =>
+        expect(voiceMock.current.makeCall).toHaveBeenCalledWith(
+          'pn1',
+          '+15125550102',
+          expect.anything(),
+        ),
+      );
+    });
+
+    it('stays disabled until something has been dialled', async () => {
+      await renderDial();
+      await waitFor(() => expect(api.calls.lastDialed).toHaveBeenCalled());
+      expect(screen.getByRole('button', { name: 'Recall' })).toBeDisabled();
+    });
+  });
+
   const pushResult = {
     spreadsheetId: 'ss1',
     sheetTitle: 'Texas',
@@ -831,28 +890,28 @@ describe('DialPage dialpad', () => {
     };
   }
 
-  it('opens the status panel when a call starts and pushes statuses in selection order', async () => {
+  it('opens the status panel when a call starts and publishes a status as it is chosen', async () => {
     const dial = dialHarness();
     await screen.findByText(/Caller ID:/);
 
     await dial.call('+12547024877');
-    // Notes can be taken during the call; pushing waits for the hangup time.
+    // Notes can be taken during the call; publishing waits for the hangup time.
     const panel = await screen.findByRole('region', { name: /post-call status/i });
     expect(panel).toHaveTextContent('2547024877');
     expect(panel).toHaveTextContent(/in progress/i);
     fireEvent.click(screen.getByRole('button', { name: 'Voicemail' }));
-    expect(screen.getByRole('button', { name: 'Push' })).toBeDisabled();
+    expect(api.sheets.push).not.toHaveBeenCalled();
 
     dial.hangUp();
-    // Pick Voicemail, then Not interested, then re-pick Voicemail: it moves last.
+    // Its statuses are published as they are chosen, with no button to press.
+    // Pick Voicemail, then Not interested, then unpick and re-pick Voicemail: it
+    // moves last, and the last choice is the one that ends up in the cell.
     fireEvent.click(screen.getByRole('button', { name: 'Not interested' }));
     fireEvent.click(screen.getByRole('button', { name: 'Voicemail' }));
     fireEvent.click(screen.getByRole('button', { name: 'Voicemail' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Push' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Push' }));
 
     await waitFor(() =>
-      expect(api.sheets.push).toHaveBeenCalledWith(
+      expect(api.sheets.push).toHaveBeenLastCalledWith(
         expect.objectContaining({
           spreadsheetId: 'ss1',
           sheetTitle: 'Texas',
@@ -863,7 +922,7 @@ describe('DialPage dialpad', () => {
       ),
     );
     expect(await screen.findByText(/Row 7 of Texas updated/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Push again (overwrites)' })).toBeInTheDocument();
+    expect(screen.getByText(/tap another status to overwrite/i)).toBeInTheDocument();
   });
 
   it('calls the sheet rows in order, and Next during a call hangs up first', async () => {
@@ -912,11 +971,10 @@ describe('DialPage dialpad', () => {
     const dial = dialHarness();
     await screen.findByText(/Caller ID:/);
 
-    // Call one: push its status.
+    // Call one: choose its status.
     await dial.call('+12547024877');
     dial.hangUp();
     fireEvent.click(await screen.findByRole('button', { name: 'Voicemail' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Push' }));
     expect(await screen.findByText(/Row 7 of Texas updated/)).toBeInTheDocument();
 
     // Call two: take notes while it rings, then hang up.
@@ -932,7 +990,7 @@ describe('DialPage dialpad', () => {
     const after = screen.getByRole('region', { name: /post-call status/i });
     expect(after).toHaveTextContent('2145550123');
     expect(screen.getByLabelText(/custom explanation/i)).toHaveValue('owner is Coach Mike');
-    fireEvent.click(screen.getByRole('button', { name: 'Push' }));
+    // The status chosen mid-call is published with the note when the call ends.
     await waitFor(() =>
       expect(api.sheets.push).toHaveBeenLastCalledWith(
         expect.objectContaining({

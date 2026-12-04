@@ -1,15 +1,15 @@
 /**
  * Call status panel on the Dial page. It opens when an outbound call starts, so
  * statuses and notes can be taken during the call, and stays the same panel
- * through hangup; Push unlocks once the call has ended. The draft is saved in
- * the browser, so neither the next call nor a page reload loses it.
+ * through hangup.
  *
- * Click as many statuses as apply; each shows its selection order. Clicking a
- * selected status removes it, and clicking it again puts it at the end, so the
- * order always reflects the latest choices. The first selected status that
- * sends email picks the 48-hour follow-up template. Push writes the statuses,
- * the custom explanation, the caller ID and the school's local hangup time into
- * the sheet row; the page stays put and a second push overwrites the cell.
+ * A status is published by choosing it: there is no publish button to press.
+ * The cell is written straight away, and choosing again overwrites it, so
+ * fixing a mistake costs one click rather than two. Saves are coalesced
+ * (lib/latest-save.ts), so four statuses clicked in a row write the final cell
+ * once. During a call the choices are held and published the moment the call
+ * has a hangup time. The panel writes the statuses, the custom explanation, the
+ * caller ID and the school's local hangup time into the sheet row.
  */
 
 import {
@@ -18,10 +18,10 @@ import {
   type CallStatusTag,
   type SheetsStatusDto,
 } from '@pstn-twilio/shared';
-import { useMutation } from '@tanstack/react-query';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { api } from '../lib/api-client';
+import { LatestSave, type SaveState } from '../lib/latest-save';
 
 interface PostCallStatusPanelProps {
   /** Stable for the call's whole life, so the panel never remounts mid-draft. */
@@ -45,7 +45,15 @@ interface Draft {
   pushedSignature: string | null;
 }
 
+/** What gets written: the statuses in selection order and the note. */
+interface Publish {
+  tags: CallStatusTag[];
+  note: string;
+}
+
 const DRAFT_PREFIX = 'pstn-twilio.post-call.draft.';
+// Typing a note saves once the typing stops; choosing a status never waits.
+const NOTE_SAVE_DELAY_MS = 600;
 
 export function postCallDraftKey(callId: string): string {
   return DRAFT_PREFIX + callId;
@@ -97,10 +105,48 @@ export function PostCallStatusPanel({
   const [note, setNote] = useState(initial.note);
   const [pushed, setPushed] = useState<SheetsStatusDto | null>(initial.pushed);
   const [pushedSignature, setPushedSignature] = useState<string | null>(initial.pushedSignature);
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const noteId = useId();
 
   const hasWork = selected.length > 0 || note.trim() !== '';
   const unsaved = hasWork && signature(selected, note) !== pushedSignature;
+  const noTarget = !spreadsheetId || !sheetTitle;
+  const callOver = callEndedAt !== null;
+
+  // The newest values, read at save time, so the saver outlives every render.
+  const target = useRef({ spreadsheetId, sheetTitle, callEndedAt, destinationE164, callerE164 });
+  target.current = { spreadsheetId, sheetTitle, callEndedAt, destinationE164, callerE164 };
+
+  const saver = useMemo(
+    () =>
+      new LatestSave<Publish>({
+        save: async (value) => {
+          const current = target.current;
+          if (!current.spreadsheetId || !current.sheetTitle || !current.callEndedAt) return;
+          setSaveError(null);
+          try {
+            const result = await api.sheets.push({
+              spreadsheetId: current.spreadsheetId,
+              sheetTitle: current.sheetTitle,
+              orderedTags: value.tags,
+              customNote: value.note.trim() || undefined,
+              destinationE164: current.destinationE164,
+              callerE164: current.callerE164,
+              callEndedAt: current.callEndedAt,
+            });
+            setPushed(result);
+            setPushedSignature(signature(value.tags, value.note));
+          } catch (err) {
+            setSaveError(err instanceof Error ? err.message : String(err));
+            throw err;
+          }
+        },
+        onChange: setSaveState,
+      }),
+    [],
+  );
+  useEffect(() => () => saver.cancel(), [saver]);
 
   useEffect(() => {
     try {
@@ -117,30 +163,33 @@ export function PostCallStatusPanel({
     onUnsavedChange?.(callId, unsaved);
   }, [callId, unsaved, onUnsavedChange]);
 
-  const push = useMutation({
-    mutationFn: (sent: { tags: CallStatusTag[]; note: string }) =>
-      api.sheets.push({
-        spreadsheetId: spreadsheetId!,
-        sheetTitle: sheetTitle!,
-        orderedTags: sent.tags,
-        customNote: sent.note.trim() || undefined,
-        destinationE164,
-        callerE164,
-        callEndedAt: callEndedAt!,
-      }),
-    onSuccess: (result, sent) => {
-      setPushed(result);
-      setPushedSignature(signature(sent.tags, sent.note));
-    },
-  });
+  const toggle = (tag: CallStatusTag) => {
+    setSelected((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
+  };
+
+  // Publish on every change, with no click to make. A status goes out at once;
+  // typing in the note waits for a pause. Nothing is sent before the call has a
+  // hangup time, or without statuses (the cell starts with them).
+  const previous = useRef({ selected: initial.selected, endedAt: callEndedAt });
+  useEffect(() => {
+    const before = previous.current;
+    const statusesChanged =
+      before.selected.length !== selected.length ||
+      before.selected.some((tag, i) => tag !== selected[i]);
+    const callJustEnded = before.endedAt !== callEndedAt;
+    previous.current = { selected, endedAt: callEndedAt };
+
+    if (!callEndedAt || selected.length === 0 || noTarget) return;
+    if (signature(selected, note) === pushedSignature) return;
+    const value = { tags: selected, note };
+    if (statusesChanged || callJustEnded) saver.now(value);
+    else saver.later(value, NOTE_SAVE_DELAY_MS);
+  }, [selected, note, callEndedAt, pushedSignature, noTarget, saver]);
 
   const dismiss = () => {
     if (unsaved && !window.confirm('Discard the statuses and notes you have not pushed?')) return;
+    saver.cancel();
     onDismiss();
-  };
-
-  const toggle = (tag: CallStatusTag) => {
-    setSelected((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
   };
 
   const followUp = selected.length > 0 ? pickFollowUpTemplate(selected) : null;
@@ -152,9 +201,6 @@ export function PostCallStatusPanel({
   ]
     .filter(Boolean)
     .join(', ');
-  const noTarget = !spreadsheetId || !sheetTitle;
-  const callOver = callEndedAt !== null;
-  const canPush = callOver && selected.length > 0 && !noTarget && !push.isPending;
 
   return (
     <section
@@ -178,8 +224,8 @@ export function PostCallStatusPanel({
           </h2>
           <p className="text-xs text-indigo-600">
             {callOver
-              ? 'Tap every status that applies. The number shows the order you picked them.'
-              : 'Take notes now; they are kept when you hang up. Push unlocks after the call.'}
+              ? 'Tap every status that applies: it is written to the sheet straight away, and tapping another overwrites it.'
+              : 'Take notes now; they are kept when you hang up. Statuses are written as soon as the call ends.'}
           </p>
         </div>
         <button
@@ -193,7 +239,7 @@ export function PostCallStatusPanel({
 
       {noTarget && (
         <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">
-          Pick a spreadsheet and tab under Sheet target before pushing.
+          Pick a spreadsheet and tab under Sheet target before publishing.
         </p>
       )}
 
@@ -264,14 +310,22 @@ export function PostCallStatusPanel({
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          onClick={() => push.mutate({ tags: selected, note })}
-          disabled={!canPush}
-          className="min-h-11 rounded bg-indigo-600 px-5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {push.isPending ? 'Pushing…' : pushed ? 'Push again (overwrites)' : 'Push'}
-        </button>
+        <SaveIndicator
+          state={saveState}
+          callOver={callOver}
+          hasStatuses={selected.length > 0}
+          noTarget={noTarget}
+          rowIndex={pushed?.rowIndex ?? null}
+        />
+        {saveState === 'failed' && (
+          <button
+            type="button"
+            onClick={() => saver.retry()}
+            className="min-h-9 rounded border border-rose-300 bg-white px-3 text-sm font-semibold text-rose-700 hover:bg-rose-50"
+          >
+            Try again
+          </button>
+        )}
         {hasWork && (
           <button
             type="button"
@@ -286,13 +340,16 @@ export function PostCallStatusPanel({
         )}
       </div>
 
-      {pushed && unsaved && !push.isPending && (
-        <p className="text-xs text-amber-700">
-          Changed since the last push. Push again to update the sheet.
+      {saveError && saveState === 'failed' && (
+        <p
+          role="alert"
+          className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700"
+        >
+          {saveError}
         </p>
       )}
 
-      {pushed && !push.isPending && !push.isError && (
+      {pushed && (
         <div
           role="status"
           className="space-y-1 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
@@ -336,15 +393,44 @@ export function PostCallStatusPanel({
           )}
         </div>
       )}
-
-      {push.isError && (
-        <p
-          role="alert"
-          className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700"
-        >
-          {push.error instanceof Error ? push.error.message : 'Push failed.'}
-        </p>
-      )}
     </section>
+  );
+}
+
+/** What happened to the last save, in as few words as possible. */
+function SaveIndicator({
+  state,
+  callOver,
+  hasStatuses,
+  noTarget,
+  rowIndex,
+}: {
+  state: SaveState;
+  callOver: boolean;
+  hasStatuses: boolean;
+  noTarget: boolean;
+  rowIndex: number | null;
+}) {
+  if (state === 'failed') {
+    return <span className="text-xs font-medium text-rose-700">Not written to the sheet.</span>;
+  }
+  if (state === 'saving') {
+    return <span className="text-xs font-medium text-indigo-700">Writing to the sheet…</span>;
+  }
+  if (noTarget) return <span className="text-xs text-amber-800">No sheet selected.</span>;
+  if (!hasStatuses) {
+    return (
+      <span className="text-xs text-indigo-500">
+        {callOver ? 'Tap a status to write it now.' : 'Statuses are written when the call ends.'}
+      </span>
+    );
+  }
+  if (!callOver) {
+    return <span className="text-xs text-indigo-500">Written as soon as the call ends.</span>;
+  }
+  return (
+    <span role="status" className="text-xs font-medium text-emerald-700">
+      Written{rowIndex !== null ? ` to row ${rowIndex}` : ''} — tap another status to overwrite.
+    </span>
   );
 }
