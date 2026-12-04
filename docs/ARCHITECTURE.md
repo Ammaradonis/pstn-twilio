@@ -105,15 +105,38 @@ any other static host). All dynamic data flows through `/api/*` and the
 ### Outbound voice (PSTN call from the browser)
 
 1. Browser fetches `/api/voice/token` and gets a short-lived JWT scoped to a
-   per-number identity (`user_<userId>_number_<numberId>`).
-2. `Device.connect({ params: { To: '+1...', selectedNumberId: '<id>' } })`
-   — Twilio answers with a TwiML application Voice URL.
-3. Twilio POSTs to `https://api.<host>/webhooks/twilio/voice/outbound`.
-4. `VoiceWebhookService` resolves the actor from the identity, asserts they
-   own `selectedNumberId`, returns TwiML `<Dial><Number callerId>`.
-5. Twilio bridges the call and delivers status callbacks to
+   per-number identity (`user_<userId>_number_<numberId>`). The JWT is signed
+   without waiting for the database; the identity row and the audit entry are
+   written beside the response.
+2. `POST /api/calls/prepare-outbound` creates the `OutboundCallIntent` while the
+   browser opens the microphone, so both happen in parallel.
+3. `Device.connect({ params: { selectedNumberId, destinationNumber,
+outboundIntentId } })` — Twilio answers with a TwiML application Voice URL.
+4. Twilio POSTs to `https://api.<host>/webhooks/twilio/voice/outbound`.
+5. `VoiceWebhookService` consumes the intent and returns TwiML
+   `<Dial answerOnBridge><Number callerId>`. Because the leg is answered only
+   when the callee picks up, the Dial page plays a local ringback
+   (`lib/outbound-ringback.ts`) while it rings.
+6. Twilio bridges the call and delivers status callbacks to
    `/webhooks/twilio/voice/status`, which update the `Call` row and emit
    `call.status.updated` to the realtime gateway.
+
+The browser's audio enters Twilio at the Voice **edge** chosen from the
+browser's own time zone (`?tz=` on `/api/voice/device-config`). Everything past
+the edge rides Twilio's backbone, which is why a caller in Europe gets Frankfurt
+and never Ashburn.
+
+### Post-call status → Google Sheet
+
+1. The status panel opens when the call starts and closes over the hangup time.
+2. Choosing a status publishes it immediately — there is no publish button —
+   through `POST /api/sheets/push`; choosing another overwrites the same cell.
+   `lib/latest-save.ts` keeps one write in flight and always ends on the newest
+   choice.
+3. `SheetsService` keeps a five-minute snapshot of the tab (headers, columns and
+   cells), so a page of calls reads the sheet once rather than three times per
+   push, and writes the status cell with a single `values:batchUpdate` while the
+   follow-up email bookkeeping runs beside it.
 
 ## Observability
 

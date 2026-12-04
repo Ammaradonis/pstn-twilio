@@ -85,21 +85,36 @@ export class VoiceService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * A Voice access token for the browser's Device.
+   *
+   * The Device cannot register until this returns, so it signs the JWT without
+   * waiting for the database: the identity row and the audit entry are written
+   * beside the response, not in front of it.
+   */
   async issueToken(actor: ActorContext, numberId?: string): Promise<VoiceTokenDto> {
     if (numberId) await this.assertOwnership(actor, numberId);
     const identity = this.twilio.voiceIdentity(actor.userId);
-    await this.ensureVoiceIdentity(actor.userId, identity);
 
     const { token, expiresAt } = this.createVoiceAccessToken(identity);
 
-    await this.audit.log({
-      userId: actor.userId,
-      action: 'voice.token_issued',
-      entityType: 'VoiceIdentity',
-      entityId: identity,
-      ipAddress: actor.ipAddress,
-      userAgent: actor.userAgent,
-      metadata: numberId ? { numberId } : undefined,
+    void Promise.resolve(this.ensureVoiceIdentity(actor.userId, identity)).catch(() => undefined);
+    void Promise.resolve(
+      this.audit.log({
+        userId: actor.userId,
+        action: 'voice.token_issued',
+        entityType: 'VoiceIdentity',
+        entityId: identity,
+        ipAddress: actor.ipAddress,
+        userAgent: actor.userAgent,
+        metadata: numberId ? { numberId } : undefined,
+      }),
+    ).catch((err: unknown) => {
+      this.logger.warn(
+        `Audit write for voice token ${identity} failed: ${
+          err instanceof Error ? err.message : 'unknown'
+        }`,
+      );
     });
 
     return {

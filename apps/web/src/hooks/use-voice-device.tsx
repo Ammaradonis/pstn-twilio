@@ -281,6 +281,9 @@ const runtime: {
   wakeLock: WakeLockSentinelLike | null;
   wakeLockWanted: boolean;
   wakeLockRequest: Promise<void> | null;
+  // Resolves when the most recent call has finished, so the next one can be
+  // connected without the SDK still holding the old one.
+  callClosed: Promise<void>;
 } = {
   state: INITIAL_RUNTIME_STATE,
   device: null,
@@ -309,6 +312,7 @@ const runtime: {
   wakeLock: null,
   wakeLockWanted: false,
   wakeLockRequest: null,
+  callClosed: Promise.resolve(),
 };
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
@@ -605,6 +609,8 @@ function disposeCurrentDevice(resetState: boolean): void {
   runtime.signalingRecoveryPending = false;
   runtime.tokenRejected = false;
   runtime.call = null;
+  // Whatever was up went with the device.
+  runtime.callClosed = Promise.resolve();
 
   // Detach first so the old Device's teardown events (unregistered, error)
   // fail the `runtime.device !== device` guard and cannot leak into the next
@@ -1107,6 +1113,12 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
   const stopRinging = () => {
     if (outgoing) stopOutboundRingback();
   };
+  // "Hang up & next" connects the next call before the SDK has let go of this
+  // one; this promise is what the next connect waits on.
+  let markClosed: () => void = () => undefined;
+  runtime.callClosed = new Promise<void>((resolve) => {
+    markClosed = resolve;
+  });
   setRuntimeState({
     active: true,
     error: null,
@@ -1156,6 +1168,9 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
     });
   });
   const finish = () => {
+    // Before the guard: the next call waits for the SDK to let this one go,
+    // even when this page already dropped its own reference (hangup).
+    markClosed();
     if (runtime.call !== conn) return;
     stopRinging();
     releaseMicrophone();
@@ -1568,21 +1583,32 @@ async function makeVoiceCall(
 
 // A Device still tearing down the call that was just hung up throws "A Call is
 // already active" if the next one is connected too quickly, which is exactly
-// what "Hang up & next" does. Wait for its calls to close, then connect.
-const DEVICE_IDLE_TIMEOUT_MS = 3_000;
+// what "Hang up & next" does. Wait for the previous call to close, then
+// connect, and retry once if the SDK still refuses.
+const PREVIOUS_CALL_TIMEOUT_MS = 2_500;
+const DEVICE_IDLE_TIMEOUT_MS = 1_500;
+const DEVICE_IDLE_POLL_MS = 40;
 
-function activeDeviceCalls(device: VoiceDevice): number {
-  const calls = (device as VoiceDevice & { calls?: unknown }).calls;
-  return Array.isArray(calls) ? calls.length : 0;
+function deviceHasLiveCall(device: VoiceDevice): boolean {
+  const internals = device as VoiceDevice & { calls?: unknown; _activeCall?: unknown };
+  if (Array.isArray(internals.calls) && internals.calls.length > 0) return true;
+  // The SDK keeps an answered call out of `calls` and in this field; it is the
+  // same field Device.connect() checks before throwing.
+  return internals._activeCall != null;
 }
 
-async function waitForIdleDevice(device: VoiceDevice, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (activeDeviceCalls(device) > 0) {
-    if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 40));
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForIdleDevice(device: VoiceDevice, timeoutMs: number): Promise<void> {
+  // Counted attempts rather than a clock: this must not depend on the system
+  // time (tests freeze it, and a suspended tab stops it).
+  const attempts = Math.ceil(timeoutMs / DEVICE_IDLE_POLL_MS);
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (!deviceHasLiveCall(device)) return;
+    await delay(DEVICE_IDLE_POLL_MS);
   }
-  return true;
 }
 
 async function connectOutgoing(
@@ -1599,6 +1625,9 @@ async function connectOutgoing(
     const result = device.connect({ params, audioConstraints: audio, rtcConstraints: { audio } });
     return isPromiseLike(result) ? await result : result;
   };
+  // The previous call's own 'disconnect', with a cap so a stuck SDK delays the
+  // next call by at most this much.
+  await Promise.race([runtime.callClosed, delay(PREVIOUS_CALL_TIMEOUT_MS)]);
   await waitForIdleDevice(device, DEVICE_IDLE_TIMEOUT_MS);
   try {
     return await connect();

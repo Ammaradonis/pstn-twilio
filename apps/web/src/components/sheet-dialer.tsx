@@ -1,6 +1,6 @@
 import { normalizeDialablePhoneNumber, type SheetDialRowDto } from '@pstn-twilio/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 
 import { api } from '../lib/api-client';
 import { formatPhone } from '../lib/format';
@@ -256,49 +256,13 @@ export function SheetDialer({
             </p>
           )}
 
-          <ol
-            aria-label={`Phone numbers in ${sheetTitle}`}
-            className="mt-3 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded border border-slate-200 text-sm"
-          >
-            {entries.map((entry) => {
-              const isCurrent = entry.row === position;
-              const isNext = entry.row === next?.row;
-              return (
-                <li
-                  key={entry.row}
-                  ref={(el) => {
-                    if (el) rowRefs.current.set(entry.row, el);
-                    else rowRefs.current.delete(entry.row);
-                  }}
-                  aria-current={isCurrent ? 'true' : undefined}
-                  className={`flex items-center gap-2 px-2 py-1.5 ${
-                    isCurrent ? 'bg-emerald-50' : isNext ? 'bg-sky-50' : ''
-                  } ${entry.e164 ? '' : 'text-slate-400'}`}
-                >
-                  <span className="w-12 shrink-0 text-right font-mono text-xs text-slate-500">
-                    {entry.row}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{entry.name || '—'}</span>
-                  {entry.status && (
-                    <span
-                      title={entry.status}
-                      className="hidden max-w-[10rem] shrink-0 truncate rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 sm:inline"
-                    >
-                      {statusLabel(entry.status)}
-                    </span>
-                  )}
-                  {isNext && (
-                    <span className="shrink-0 rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">
-                      Next
-                    </span>
-                  )}
-                  <span className="shrink-0 font-mono text-xs">
-                    {entry.e164 ? formatPhone(entry.e164) : `${entry.phone} (not dialable)`}
-                  </span>
-                </li>
-              );
-            })}
-          </ol>
+          <SheetDialRows
+            sheetTitle={sheetTitle ?? ''}
+            entries={entries}
+            position={position}
+            nextRow={next?.row ?? null}
+            rowRefs={rowRefs}
+          />
         </>
       )}
       {list.data && list.data.phoneColumn !== null && dialable.length === 0 && (
@@ -317,6 +281,75 @@ export function SheetDialer({
 }
 
 const ROW_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
+
+/**
+ * The tab's numbers, in sheet order.
+ *
+ * Memoized and paint-deferred: a big tab has thousands of rows, and the Dial
+ * page re-renders on every keystroke in the destination field and on every
+ * call-state change. Rendering the list only when its own rows or position
+ * change, and letting the browser skip offscreen rows, is what keeps typing and
+ * "Next" responsive on a big sheet.
+ */
+const SheetDialRows = memo(function SheetDialRows({
+  sheetTitle,
+  entries,
+  position,
+  nextRow,
+  rowRefs,
+}: {
+  sheetTitle: string;
+  entries: SheetDialEntry[];
+  position: number | null;
+  nextRow: number | null;
+  rowRefs: RefObject<Map<number, HTMLLIElement>>;
+}) {
+  return (
+    <ol
+      aria-label={`Phone numbers in ${sheetTitle}`}
+      className="mt-3 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded border border-slate-200 text-sm"
+    >
+      {entries.map((entry) => {
+        const isCurrent = entry.row === position;
+        const isNext = entry.row === nextRow;
+        return (
+          <li
+            key={entry.row}
+            ref={(el) => {
+              if (el) rowRefs.current?.set(entry.row, el);
+              else rowRefs.current?.delete(entry.row);
+            }}
+            aria-current={isCurrent ? 'true' : undefined}
+            className={`flex items-center gap-2 px-2 py-1.5 [contain-intrinsic-size:auto_2rem] [content-visibility:auto] ${
+              isCurrent ? 'bg-emerald-50' : isNext ? 'bg-sky-50' : ''
+            } ${entry.e164 ? '' : 'text-slate-400'}`}
+          >
+            <span className="w-12 shrink-0 text-right font-mono text-xs text-slate-500">
+              {entry.row}
+            </span>
+            <span className="min-w-0 flex-1 truncate">{entry.name || '—'}</span>
+            {entry.status && (
+              <span
+                title={entry.status}
+                className="hidden max-w-[10rem] shrink-0 truncate rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 sm:inline"
+              >
+                {statusLabel(entry.status)}
+              </span>
+            )}
+            {isNext && (
+              <span className="shrink-0 rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">
+                Next
+              </span>
+            )}
+            <span className="shrink-0 font-mono text-xs">
+              {entry.e164 ? formatPhone(entry.e164) : `${entry.phone} (not dialable)`}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+});
 
 /** Keypad for "Start from row": type the sheet row number to call first. */
 function RowKeypad({

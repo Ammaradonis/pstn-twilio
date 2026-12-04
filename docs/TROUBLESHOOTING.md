@@ -104,6 +104,33 @@ failure until proven otherwise.
   `audit_logs` for a `voice.token_issued` record; the identity there must
   match the identity Twilio sent.
 
+### The caller hears silence for the whole ring, then the call ends
+
+That is `answerOnBridge="true"` on the outbound `<Dial>`: Twilio does not answer
+the browser's leg until the callee picks up, and a client leg gets no early
+media. `lib/outbound-ringback.ts` plays the U.S. ringback cadence locally to fill
+that gap; if it is silent, the browser refused to start an `AudioContext` (check
+the console for an autoplay warning). The Dial page's live-state line reads
+"Ringing…" for the same reason: the call is placed, the other phone is ringing.
+
+### "signal timed out" when pressing Next
+
+That message came from `AbortSignal.timeout` on an API request, not from Twilio.
+`lib/api-client.ts` now turns it into "The API did not answer after Ns…" and the
+timeouts on the call-setup routes are 30 s (prepare) and 20 s (token), because a
+cold API must not fail a call. If it still happens, the API — not the browser —
+is slow: check `/api/health` and the API logs for that request.
+
+### A call between the EU and the U.S. sounds laggy or cuts in and out
+
+The browser's audio enters Twilio at the Voice _edge_ nearest to the caller;
+everything after that rides Twilio's backbone. `GET /api/voice/device-config`
+picks the edge from the browser's own time zone (`?tz=Europe/Vienna` →
+Frankfurt, `?tz=America/Chicago` → Ashburn). A caller in Europe on `ashburn`
+would cross the Atlantic twice over the public internet. Reconnect voice (or
+reload) after a device sits on a far edge, and check the edge the live call
+reports in the call-quality panel.
+
 ## SMS
 
 ### Inbound SMS not appearing in the inbox

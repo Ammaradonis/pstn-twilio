@@ -123,7 +123,12 @@ export function PostCallStatusPanel({
       new LatestSave<Publish>({
         save: async (value) => {
           const current = target.current;
-          if (!current.spreadsheetId || !current.sheetTitle || !current.callEndedAt) return;
+          if (!current.spreadsheetId || !current.sheetTitle) {
+            throw new Error('Choose a spreadsheet and tab under Sheet target first.');
+          }
+          if (!current.callEndedAt) {
+            throw new Error('The status is written once the call has ended.');
+          }
           setSaveError(null);
           try {
             const result = await api.sheets.push({

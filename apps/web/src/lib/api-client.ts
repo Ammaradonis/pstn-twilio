@@ -467,7 +467,9 @@ export const api = {
       request<VoiceTokenDto>('/voice/token', {
         method: 'POST',
         body: { numberId },
-        timeoutMs: 10_000,
+        // The Device cannot register without it; a cold API must not turn into
+        // "signal timed out" while it is still signing.
+        timeoutMs: 20_000,
       }),
     identity: (numberId?: string) =>
       request<{ identity: string }>('/voice/identity', {

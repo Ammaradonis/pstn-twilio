@@ -154,6 +154,21 @@ function formatDuration(seconds: number | null): string {
   return `${Math.floor(rounded / 60)}m ${rounded % 60}s`;
 }
 
+// What the live state means to the person holding the phone. Twilio keeps the
+// browser's leg unanswered until the callee picks up, so 'pending' and
+// 'ringing' are both "their phone is ringing", not "still connecting".
+const CONNECTION_LABELS: Record<string, string> = {
+  idle: 'No call. Enter a number or press Next.',
+  pending: 'Calling… their phone is ringing.',
+  ringing: 'Ringing… waiting for an answer.',
+  open: 'In call.',
+  closed: 'Call ended.',
+};
+
+function describeConnectionState(state: string): string {
+  return CONNECTION_LABELS[state] ?? `Call state: ${state}`;
+}
+
 export function DialPage() {
   const { numberId } = useParams<{ numberId: string }>();
   const [destination, setDestination] = useState('');
@@ -1160,8 +1175,9 @@ export function DialPage() {
           </p>
         )}
 
-        <p className="mt-3 text-xs text-slate-500">
-          Live state: <span className="font-mono">{voice.connectionState}</span>
+        <p className="mt-3 text-xs text-slate-500" role="status">
+          {describeConnectionState(voice.connectionState)}
+          <span className="ml-1 font-mono text-slate-400">({voice.connectionState})</span>
         </p>
         {inCallMode && (
           <CallQualityPanel quality={voice.callQuality} warnings={voice.qualityWarnings} />

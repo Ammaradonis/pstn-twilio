@@ -301,12 +301,18 @@ export class SheetsService {
     if (inFlight) return inFlight;
 
     const read = (async () => {
-      const [tabs, rows] = await Promise.all([
-        this.fetchTabs(token, spreadsheetId),
-        this.fetchRows(token, spreadsheetId, sheetTitle),
-      ]);
+      const tabsPromise = this.fetchTabs(token, spreadsheetId);
+      const rowsPromise = this.fetchRows(token, spreadsheetId, sheetTitle);
+      // A deleted tab fails both reads; neither may surface as an unhandled
+      // rejection while the other one decides which error the caller sees.
+      void rowsPromise.catch(() => undefined);
+      const tabs = await tabsPromise;
       const tab = tabs.find((t) => t.title === sheetTitle);
-      if (!tab) throw new NotFoundException(`Tab "${sheetTitle}" no longer exists.`);
+      if (!tab) {
+        void rowsPromise.catch(() => undefined);
+        throw new NotFoundException(`Tab "${sheetTitle}" no longer exists.`);
+      }
+      const rows = await rowsPromise;
       const headers = (rows[0] ?? []).map(normalizeHeader);
       const snapshot: SheetSnapshot = {
         at: Date.now(),
