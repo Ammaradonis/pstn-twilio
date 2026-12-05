@@ -281,6 +281,27 @@ describe('DialPage dialpad', () => {
     expect(screen.queryByText(/Cannot GET/)).not.toBeInTheDocument();
   });
 
+  it('keeps the dialer usable when the analytics payload has no status counts', async () => {
+    // An older or truncated API response must not blank the page: the counters
+    // are decoration, the dialler is what the user came for.
+    vi.mocked(api.calls.outboundAnalytics).mockResolvedValue({
+      windowDays: 30,
+      since: '2026-11-05T00:00:00.000Z',
+      generatedAt: '2026-12-05T00:00:00.000Z',
+      totalCalls: 12,
+      answeredCalls: 3,
+      answerRatePercent: 25,
+      averageDurationSeconds: 42,
+      unsuccessfulCalls: 9,
+      statusCounts: undefined,
+    } as never);
+    await renderDial();
+
+    expect(await screen.findByText(/0 no answer · 0 busy/)).toBeInTheDocument();
+    expect(screen.queryByText(/Something went wrong/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Call' })).toBeInTheDocument();
+  });
+
   it('checks the last-dial endpoint before starting an outbound call', async () => {
     await renderDial();
 

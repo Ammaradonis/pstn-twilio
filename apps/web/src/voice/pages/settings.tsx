@@ -32,7 +32,14 @@ import {
   useSettings,
   voiceKeys,
 } from '../hooks/use-voice-data';
-import { deviceId, isIos, isStandaloneApp, setDevicePrefs, useDevicePrefs } from '../lib/device';
+import {
+  deviceId,
+  isDesktopSiteMode,
+  isIos,
+  isStandaloneApp,
+  setDevicePrefs,
+  useDevicePrefs,
+} from '../lib/device';
 import { deviceTimeZone, formatLastSeen, formatNumber, formatTimer } from '../lib/format';
 import {
   startGreetingRecording,
@@ -823,8 +830,9 @@ function ThisDeviceSection() {
 
   const pushDescription: Record<PushState, string> = {
     unsupported: "This browser can't show notifications.",
-    'needs-install':
-      'On iPhone, tap Share → Add to Home Screen, open Voice from there, then turn on notifications.',
+    'needs-install': isDesktopSiteMode()
+      ? 'Turn off Request Desktop Website (the “aA” button in the address bar), then Share → Add to Home Screen and turn on notifications.'
+      : 'On iPhone, tap Share → Add to Home Screen, open Voice from there, then turn on notifications.',
     default: 'Get calls, voicemail and texts even when the app is closed',
     denied: 'Blocked in the browser. Allow notifications in the site settings, then come back.',
     granted: 'Calls, voicemail and texts show up even when the app is closed',
@@ -928,7 +936,11 @@ function ThisDeviceSection() {
         <Row
           icon="download"
           title="Install the app"
-          description="In Safari tap Share, or in Chrome tap Menu (…), then choose Add to Home Screen."
+          description={
+            isDesktopSiteMode()
+              ? 'Turn off Request Desktop Website first (the “aA” button in the address bar), then Share → Add to Home Screen. A desktop version installed from here stays a desktop version.'
+              : 'In Safari tap Share, or in Chrome tap Menu (…), then choose Add to Home Screen.'
+          }
         />
       ) : null}
     </Section>

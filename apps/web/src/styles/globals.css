@@ -14,8 +14,11 @@
     text-size-adjust: 100%;
   }
 
-  /* Prevent automatic viewport zoom on input focus in iOS Safari & Chrome */
-  @media screen and (max-width: 768px) {
+  /* Prevent automatic viewport zoom on input focus in iOS Safari & Chrome.
+     Also keyed on a coarse pointer: an iPhone asking Safari for the desktop
+     website lays the page out at ~980px, so the width query stops matching and
+     every focused field would zoom the whole page. */
+  @media screen and (max-width: 768px), (pointer: coarse) {
     input,
     select,
     textarea {

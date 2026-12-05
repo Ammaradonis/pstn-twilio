@@ -121,6 +121,25 @@ timeouts on the call-setup routes are 30 s (prepare) and 20 s (token), because a
 cold API must not fail a call. If it still happens, the API — not the browser —
 is slow: check `/api/health` and the API logs for that request.
 
+### An iPhone that asked Safari for the "desktop website" looks like an iPad
+
+Safari's _Request Desktop Website_ replaces the iPhone user agent with a Mac's,
+so every UA check has to treat "Macintosh + touch points" as an iOS device and
+use the screen size (the shortest side is ≤ 440 CSS px on any iPhone) to tell an
+iPhone from an iPad. `apps/web/src/voice/lib/device.ts` does that; `isIos()`
+keeps working, `iosVersion()` falls back to Safari's `Version/` token, and the
+device check-in still reports `iPhone 18 Pro · Safari` / `iPhone`. Guarded by
+`device.test.ts`, `push.test.ts` and `e2e/voice-desktop-mode.e2e.test.ts`.
+
+Two things genuinely do not work in that mode, by Apple's design:
+
+- **Web Push.** iOS only delivers notifications to a Home Screen app, and an app
+  added while the desktop website is on stays a desktop app. Settings tells the
+  user to turn _Request Desktop Website_ off first (`aA` in the address bar).
+- **Text zoom.** The page lays out at ~980 px, so the `max-width: 768px` rule
+  stops matching; `globals.css` also keys the 16 px input size off
+  `(pointer: coarse)` so focusing a field never zooms the page.
+
 ### A call between the EU and the U.S. sounds laggy or cuts in and out
 
 The browser's audio enters Twilio at the Voice _edge_ nearest to the caller;

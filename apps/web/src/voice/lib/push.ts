@@ -3,6 +3,7 @@
 
 import { env } from '../../lib/env';
 
+import { isIos } from './device';
 import { voiceApi } from './voice-api';
 
 export type PushState = 'unsupported' | 'needs-install' | 'default' | 'denied' | 'granted';
@@ -69,9 +70,10 @@ async function subscribe(publicKey: string, id: string): Promise<boolean> {
 
 export function currentPushState(): PushState {
   if (!pushSupported()) {
-    // iPhone and iPad allow notifications only for apps added to the Home Screen.
-    const ios = /iPhone|iPad/.test(navigator.userAgent);
-    return ios ? 'needs-install' : 'unsupported';
+    // iPhone and iPad allow notifications only for apps added to the Home
+    // Screen. Safari's desktop-website mode hides the model behind a Mac user
+    // agent, so ask isIos() instead of matching the UA here.
+    return isIos() ? 'needs-install' : 'unsupported';
   }
   return Notification.permission === 'default' ? 'default' : Notification.permission;
 }

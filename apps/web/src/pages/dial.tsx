@@ -1,5 +1,6 @@
 import {
   normalizeDialablePhoneNumber,
+  type CallStatus,
   type LastDialDto,
   type OutboundCallPreparationDto,
 } from '@pstn-twilio/shared';
@@ -247,6 +248,10 @@ export function DialPage() {
     refetchInterval: 60_000,
     refetchOnWindowFocus: false,
   });
+  // A partial or older analytics payload must not blank the page: the counters
+  // are decoration, the dialler is not.
+  const unsuccessfulByStatus: Partial<Record<CallStatus, number>> =
+    outboundAnalytics.data?.statusCounts ?? {};
   // Recall works from this browser's copy first; the call log fills it in on a
   // fresh browser. One indexed read, and it never blocks the dialler.
   const lastDialedLookup = useQuery({
@@ -768,8 +773,8 @@ export function DialPage() {
                 {outboundAnalytics.data.unsuccessfulCalls}
               </p>
               <p className="text-xs text-slate-500">
-                {outboundAnalytics.data.statusCounts.NO_ANSWER} no answer ·{' '}
-                {outboundAnalytics.data.statusCounts.BUSY} busy
+                {unsuccessfulByStatus.NO_ANSWER ?? 0} no answer · {unsuccessfulByStatus.BUSY ?? 0}{' '}
+                busy
               </p>
             </div>
           </div>
