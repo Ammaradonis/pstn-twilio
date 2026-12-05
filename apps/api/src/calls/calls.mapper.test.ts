@@ -1,9 +1,9 @@
-import { CallDirection, CallStatus } from '@prisma/client';
+import { CallDirection, CallStatus, type Prisma } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
 
 import { callOutcomeCodes, mapCall } from './calls.mapper';
 
-function row(rawPayload: unknown) {
+function row(rawPayload: Prisma.JsonValue) {
   return {
     id: 'c1',
     phoneNumberId: 'pn1',
@@ -23,6 +23,7 @@ function row(rawPayload: unknown) {
     startedAt: new Date('2026-12-05T19:00:00Z'),
     answeredAt: null,
     endedAt: new Date('2026-12-05T19:00:02Z'),
+    handledBy: null,
     createdAt: new Date('2026-12-05T19:00:00Z'),
     updatedAt: new Date('2026-12-05T19:00:02Z'),
   };
