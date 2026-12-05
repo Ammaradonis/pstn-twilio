@@ -84,6 +84,8 @@ function call(overrides: Partial<CallDto> = {}): CallDto {
     startedAt: new Date(2026, 8, 14, 10, 22, 5).toISOString(),
     answeredAt: new Date(2026, 8, 14, 10, 22, 7).toISOString(),
     endedAt: new Date(2026, 8, 14, 10, 22, 19).toISOString(),
+    sipResponseCode: null,
+    errorCode: null,
     recordings: [],
     ...overrides,
   };

@@ -13,6 +13,7 @@ import { normalizeDialablePhoneNumber } from '@pstn-twilio/shared';
 import twilio from 'twilio';
 
 import { AGENT_FALLBACK_QUERY, VAPI_TWILIO_INBOUND_URL } from '../ai-calls/inbound-calls.service';
+import { callOutcomeCodes } from '../calls/calls.mapper';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { recordsInboundCalls } from '../recordings/inbound-recording';
@@ -60,6 +61,7 @@ export interface CallStatusParams {
   Timestamp?: string;
   ErrorCode?: string;
   ErrorMessage?: string;
+  SipResponseCode?: string;
   [key: string]: string | undefined;
 }
 
@@ -319,37 +321,89 @@ export class VoiceWebhookService {
     const dedupeKey = `voice:status:${callSid}:${statusRaw}`;
     if (await this.alreadyProcessed(dedupeKey)) return;
 
-    const existing =
-      (await this.prisma.call.findUnique({ where: { twilioCallSid: callSid } })) ??
-      (params.ParentCallSid
+    const ownLeg = await this.prisma.call.findUnique({ where: { twilioCallSid: callSid } });
+    const parentRow =
+      !ownLeg && params.ParentCallSid
         ? await this.prisma.call.findUnique({ where: { twilioCallSid: params.ParentCallSid } })
-        : null);
+        : null;
+    const existing = ownLeg ?? parentRow;
     // A blocked incoming call was never logged; keep it out of the call history.
     if (!existing && params.Direction === 'inbound' && isInboundCallBlocked(params.To)) return;
     const newStatus = mapTwilioCallStatus(statusRaw);
+    const newRank = CALL_STATUS_RANK[newStatus];
     const duration = parseDuration(params.CallDuration ?? params.Duration);
-    const existingMatchesCallbackCall = existing?.twilioCallSid === callSid;
+    // Twilio reports the destination's leg (the <Dial><Number> side) as a
+    // separate CallSid whose outcome also describes this call: its "answered"
+    // is the moment the two legs were bridged, and its SIP status is why a call
+    // that never connected failed. Its duration and its end are the *other*
+    // half of the call, so they must never be written onto this row.
+    const describingDestinationLeg = Boolean(parentRow && !ownLeg);
+    // A row that already has an answer time describes a call someone picked up.
+    // No late "busy"/"no-answer" callback may turn that into a missed call.
+    const alreadyAnswered =
+      Boolean(existing?.answeredAt) ||
+      existing?.status === CallStatus.IN_PROGRESS ||
+      existing?.status === CallStatus.COMPLETED;
+    // The destination's SIP status (603 declined, 486 busy, 404 no such number)
+    // arrives on its own leg and explains why the call never connected. Keep it
+    // when a later callback for the other leg replaces the stored payload.
+    const previous = (existing?.rawPayload ?? {}) as Record<string, unknown>;
+    const rawPayload: Record<string, unknown> = {
+      ...(params as Record<string, unknown>),
+      SipResponseCode: params.SipResponseCode || previous.SipResponseCode,
+      ErrorCode: params.ErrorCode || previous.ErrorCode,
+    };
+
+    if (describingDestinationLeg && existing) {
+      const updateData: Record<string, unknown> = { rawPayload };
+      if (newStatus === CallStatus.IN_PROGRESS && !existing.answeredAt) {
+        updateData.answeredAt = new Date();
+      }
+      if (!alreadyAnswered && newRank > CALL_STATUS_RANK[existing.status]) {
+        // Nobody picked up, so the destination's own outcome is the call's.
+        updateData.status = newStatus;
+        if (newRank >= CALL_STATUS_RANK[CallStatus.BUSY]) updateData.endedAt = new Date();
+      }
+      if (alreadyAnswered && newStatus === CallStatus.COMPLETED && !existing.endedAt) {
+        updateData.status = CallStatus.COMPLETED;
+        updateData.endedAt = new Date();
+      }
+      const call = await this.prisma.call.update({
+        where: { twilioCallSid: existing.twilioCallSid ?? callSid },
+        data: updateData,
+      });
+      this.realtime.callStatusUpdated({ numberId: call.phoneNumberId, call: toCallDto(call) });
+      await this.completeWebhookEvent(dedupeKey, 'voice.status', callSid, params);
+      return;
+    }
 
     const updateData: Record<string, unknown> = {
       status: existing?.status ?? newStatus,
-      rawPayload: params as never,
+      rawPayload,
     };
-    if (!existing || CALL_STATUS_RANK[newStatus] > CALL_STATUS_RANK[existing.status]) {
+    if (!existing || (!alreadyAnswered && newRank > CALL_STATUS_RANK[existing.status])) {
       updateData.status = newStatus;
+    }
+    // An answered call can still only finish; a terminal callback that is not
+    // "completed" for a call that was answered is a protocol anomaly, not news.
+    if (alreadyAnswered && newStatus === CallStatus.COMPLETED) {
+      updateData.status = CallStatus.COMPLETED;
     }
     if (duration !== null) updateData.durationSeconds = duration;
     if (params.Price) updateData.price = params.Price;
     if (params.PriceUnit) updateData.priceUnit = params.PriceUnit;
-    if (params.ParentCallSid && existingMatchesCallbackCall) {
+    if (params.ParentCallSid && ownLeg) {
       updateData.parentCallSid = params.ParentCallSid;
     }
-    if (newStatus === 'IN_PROGRESS' && !existing?.answeredAt) updateData.answeredAt = new Date();
+    if (newStatus === CallStatus.IN_PROGRESS && !existing?.answeredAt) {
+      updateData.answeredAt = new Date();
+    }
     if (
-      newStatus === 'COMPLETED' ||
-      newStatus === 'FAILED' ||
-      newStatus === 'BUSY' ||
-      newStatus === 'NO_ANSWER' ||
-      newStatus === 'CANCELED'
+      newStatus === CallStatus.COMPLETED ||
+      newStatus === CallStatus.FAILED ||
+      newStatus === CallStatus.BUSY ||
+      newStatus === CallStatus.NO_ANSWER ||
+      newStatus === CallStatus.CANCELED
     ) {
       if (!existing?.endedAt) updateData.endedAt = new Date();
     }
@@ -769,6 +823,7 @@ function toCallDto(call: CallWithRecordings) {
     startedAt: (call.startedAt ?? call.createdAt).toISOString(),
     answeredAt: call.answeredAt?.toISOString() ?? null,
     endedAt: call.endedAt?.toISOString() ?? null,
+    ...callOutcomeCodes(call.rawPayload),
     recordings: (call.recordings ?? []).map(toCallRecordingDto),
   };
 }

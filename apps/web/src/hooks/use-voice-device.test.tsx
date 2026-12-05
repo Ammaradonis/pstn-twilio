@@ -1,3 +1,4 @@
+import type { CallDto } from '@pstn-twilio/shared';
 import { act, render } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../lib/api-client';
 import { SendLimiter } from '../lib/send-limiter';
 
-import { useVoiceDevice } from './use-voice-device';
+import { callOutcomeNotice, useVoiceDevice } from './use-voice-device';
 
 const voiceSdkMock = vi.hoisted(() => ({
   autoRegister: true,
@@ -764,6 +765,59 @@ describe('useVoiceDevice', () => {
     });
     expect(device.destroy).not.toHaveBeenCalled();
     expect(api.voice.token).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells the caller a 603 came from screening, not from a busy line', async () => {
+    render(<Harness onChange={(voice) => (current = voice)} />);
+    await act(async () => {
+      await current!.init();
+    });
+    const device = voiceSdkMock.instances[0]!;
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    device.connect.mockResolvedValue({
+      on: (event: string, handler: (...args: unknown[]) => void) => handlers.set(event, handler),
+      disconnect: vi.fn(),
+    });
+    vi.mocked(api.calls.byOutboundIntent).mockResolvedValue({
+      status: 'BUSY',
+      sipResponseCode: 603,
+      answeredAt: null,
+    } as never);
+    await act(async () => {
+      await current!.makeCall('pn1', '+13035550123');
+    });
+    await act(async () => {
+      handlers.get('disconnect')?.();
+    });
+    expect(current!.callNotice).toContain('screener');
+    expect(current!.callNotice).toContain('603');
+    expect(current!.error).toBeNull();
+  });
+
+  it('says nothing about a decline when the call was actually answered', async () => {
+    render(<Harness onChange={(voice) => (current = voice)} />);
+    await act(async () => {
+      await current!.init();
+    });
+    const device = voiceSdkMock.instances[0]!;
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    device.connect.mockResolvedValue({
+      on: (event: string, handler: (...args: unknown[]) => void) => handlers.set(event, handler),
+      disconnect: vi.fn(),
+    });
+    // A late "busy" callback for a call that was bridged must not be reported.
+    vi.mocked(api.calls.byOutboundIntent).mockResolvedValue({
+      status: 'BUSY',
+      sipResponseCode: 603,
+      answeredAt: '2026-12-05T19:00:01.000Z',
+    } as never);
+    await act(async () => {
+      await current!.makeCall('pn1', '+13035550123');
+    });
+    await act(async () => {
+      handlers.get('disconnect')?.();
+    });
+    expect(current!.callNotice).toBeNull();
   });
 
   it('shows the original destination error without blaming TwiML configuration', async () => {
@@ -1676,5 +1730,75 @@ describe('useVoiceDevice', () => {
     expect(api.voice.token).toHaveBeenCalledTimes(2);
     expect(voiceSdkMock.instances).toHaveLength(1);
     expect(current!.registered).toBe(true);
+  });
+});
+
+describe('callOutcomeNotice', () => {
+  function call(patch: Partial<CallDto>): CallDto {
+    return {
+      id: 'c1',
+      phoneNumberId: 'pn1',
+      twilioCallSid: 'CA1',
+      direction: 'OUTBOUND',
+      from: '+15552222222',
+      to: '+15551111111',
+      selectedCallerId: '+15552222222',
+      destination: '+15551111111',
+      status: 'BUSY',
+      durationSeconds: 0,
+      startedAt: '2026-12-05T19:00:00.000Z',
+      answeredAt: null,
+      endedAt: '2026-12-05T19:00:02.000Z',
+      sipResponseCode: null,
+      errorCode: null,
+      recordings: [],
+      ...patch,
+    };
+  }
+
+  it('never calls a call that was answered busy or declined', () => {
+    expect(
+      callOutcomeNotice(call({ status: 'BUSY', answeredAt: '2026-12-05T19:00:01.000Z' })),
+    ).toBeNull();
+    expect(callOutcomeNotice(call({ status: 'IN_PROGRESS' }))).toBeNull();
+    expect(callOutcomeNotice(call({ status: 'COMPLETED', answeredAt: null }))).toBeNull();
+    expect(callOutcomeNotice(null)).toBeNull();
+  });
+
+  it('explains a 603 as screening before the call connected, not a busy line', () => {
+    const notice = callOutcomeNotice(call({ status: 'BUSY', sipResponseCode: 603 }));
+    expect(notice).toContain('before it connected');
+    expect(notice).toContain('screener');
+    expect(notice).not.toBe(
+      'The destination is busy or declined the call. You can place another call.',
+    );
+  });
+
+  it('treats 600 and 604 the same way', () => {
+    expect(callOutcomeNotice(call({ status: 'BUSY', sipResponseCode: 600 }))).toContain('SIP 600');
+    expect(callOutcomeNotice(call({ status: 'BUSY', sipResponseCode: 604 }))).toContain('SIP 604');
+  });
+
+  it('reports a genuinely busy line as busy', () => {
+    expect(callOutcomeNotice(call({ status: 'BUSY', sipResponseCode: 486 }))).toContain(
+      'busy (SIP 486)',
+    );
+    expect(callOutcomeNotice(call({ status: 'BUSY', sipResponseCode: 480 }))).toContain('SIP 480');
+  });
+
+  it('names an invalid destination instead of blaming the carrier', () => {
+    const notice = callOutcomeNotice(
+      call({ status: 'FAILED', errorCode: '13224', sipResponseCode: 404 }),
+    );
+    expect(notice).toContain('13224');
+    expect(notice).toContain('not valid');
+  });
+
+  it('keeps the plain message when the decline reason is unknown', () => {
+    expect(callOutcomeNotice(call({ status: 'BUSY' }))).toBe(
+      'The destination is busy or declined the call. You can place another call.',
+    );
+    expect(callOutcomeNotice(call({ status: 'NO_ANSWER' }))).toContain('No answer');
+    expect(callOutcomeNotice(call({ status: 'CANCELED' }))).toContain('canceled');
   });
 });

@@ -59,6 +59,8 @@ function call(id: string, overrides: Partial<CallDto> = {}): CallDto {
     startedAt: '2026-10-15T12:00:00Z',
     answeredAt: '2026-10-15T12:00:00Z',
     endedAt: '2026-10-15T12:02:05Z',
+    sipResponseCode: null,
+    errorCode: null,
     recordings: [recording(`rec-${id}`)],
     ...overrides,
   };

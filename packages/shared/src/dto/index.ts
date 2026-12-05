@@ -84,6 +84,14 @@ export interface CallDto {
   startedAt: string;
   answeredAt: string | null;
   endedAt: string | null;
+  /**
+   * SIP status of the destination's last response (603 declined, 486 busy,
+   * 480 unavailable, 404 no such number). Twilio sends it on the destination's
+   * leg, so it is what explains a call that never connected.
+   */
+  sipResponseCode: number | null;
+  /** Twilio's error code for the destination's leg (13224 invalid number…). */
+  errorCode: string | null;
   recordings: CallRecordingDto[];
 }
 

@@ -1,4 +1,4 @@
-import type { OutboundCallPreparationDto } from '@pstn-twilio/shared';
+import type { CallDto, OutboundCallPreparationDto } from '@pstn-twilio/shared';
 import { useCallback, useEffect, useState } from 'react';
 
 import { api } from '../lib/api-client';
@@ -433,7 +433,7 @@ function callErrorState(err: unknown): Pick<VoiceRuntimeState, 'error' | 'callNo
     return {
       error: null,
       callNotice:
-        'Call declined by the destination or its carrier (31603). You can place another call.',
+        'The destination declined the call before it connected (Twilio 31603 / SIP 603). Screening apps and carrier blocks answer with a greeting and then decline; the line itself was not busy. You can place another call.',
     };
   }
   return { error: formatVoiceError(err), callNotice: null };
@@ -1054,6 +1054,46 @@ async function ensureDeviceForOutbound(expectedIdentity: string): Promise<VoiceD
   return runtime.device;
 }
 
+/**
+ * What the caller should be told once a call has ended without connecting.
+ *
+ * Twilio reports the destination's own leg separately, and that leg's SIP
+ * response is the one thing that explains the outcome: 603/600/604 is a decline
+ * from the destination's network (phone screeners, spam blocks — they often
+ * play a greeting first, which sounds like someone picking up), 486/480 is a
+ * genuinely busy line, and 404 with Twilio 13224 is a number that does not
+ * exist. A call that was answered is never described as busy or declined.
+ */
+export function callOutcomeNotice(call: CallDto | null | undefined): string | null {
+  if (!call) return null;
+  // answeredAt is written when the two legs were bridged: someone picked up.
+  if (call.answeredAt || call.status === 'IN_PROGRESS' || call.status === 'COMPLETED') return null;
+  const sip = call.sipResponseCode ?? null;
+  const errorCode = call.errorCode ?? null;
+  switch (call.status) {
+    case 'BUSY':
+      if (sip === 603 || sip === 600 || sip === 604) {
+        return `The destination's network declined the call before it connected (SIP ${sip}). A phone screener or a carrier block answers with a greeting and then declines, so the line was not busy — try their main line or move on.`;
+      }
+      if (sip === 486) return 'The line was busy (SIP 486). You can place another call.';
+      if (sip === 480) {
+        return 'The destination is switched off or out of reach (SIP 480). You can place another call.';
+      }
+      return 'The destination is busy or declined the call. You can place another call.';
+    case 'NO_ANSWER':
+      return 'No answer. The destination did not answer the call. You can place another call.';
+    case 'CANCELED':
+      return 'Call canceled. You can place another call.';
+    case 'FAILED':
+      if (errorCode === '13224' || sip === 404) {
+        return 'The destination carrier rejected this number as not valid (13224). It is most likely disconnected or mistyped; check it in the sheet or move on to the next lead.';
+      }
+      return 'The call failed at the destination or carrier. Check the number before trying again.';
+    default:
+      return null;
+  }
+}
+
 async function reconcileCallOutcome(
   prepared: OutboundCallPreparationDto,
   sequence: number,
@@ -1068,16 +1108,10 @@ async function reconcileCallOutcome(
       prepared.outboundIntentId,
     );
     if (!isCurrent()) return;
-    const notices: Record<string, string> = {
-      NO_ANSWER: 'No answer. The destination did not answer the call. You can place another call.',
-      BUSY: 'The destination is busy or declined the call. You can place another call.',
-      CANCELED: 'Call canceled. You can place another call.',
-      FAILED:
-        'The call failed at the destination or carrier. Check the number before trying again.',
-    };
-    if (call && notices[call.status]) {
+    const notice = callOutcomeNotice(call);
+    if (call && notice) {
       setRuntimeState({
-        callNotice: notices[call.status],
+        callNotice: notice,
         // A call outcome must not hide a simultaneous network failure.
         ...(call.status === 'FAILED' ||
         runtime.signalingRecoveryPending ||
@@ -1087,7 +1121,7 @@ async function reconcileCallOutcome(
       });
       return;
     }
-    if (call?.status === 'COMPLETED') return;
+    if (call && (call.status === 'COMPLETED' || call.answeredAt)) return;
   } catch {
     // Keep the SDK error if the callback/API cannot confirm the outcome.
   }

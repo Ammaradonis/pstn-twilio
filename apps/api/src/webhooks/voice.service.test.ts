@@ -925,6 +925,200 @@ describe('VoiceWebhookService.handleStatus', () => {
     expect(realtime.callStatusUpdated).toHaveBeenCalledTimes(1);
   });
 
+  it('never turns an answered call into busy when the destination leg says busy', async () => {
+    // The call was bridged (someone picked up) and Twilio then sent a "busy"
+    // callback for the destination's own leg. That must not rewrite history:
+    // the caller talked to a person, so the call is not a missed call.
+    const parent = {
+      id: 'c1',
+      phoneNumberId: 'pn1',
+      twilioCallSid: 'CA-parent',
+      parentCallSid: null,
+      direction: CallDirection.OUTBOUND,
+      fromE164: '+15552222222',
+      toE164: '+15551111111',
+      selectedCallerId: '+15552222222',
+      destinationE164: '+15551111111',
+      status: CallStatus.IN_PROGRESS,
+      durationSeconds: null,
+      price: null,
+      priceUnit: null,
+      rawPayload: { CallSid: 'CA-parent', CallStatus: 'in-progress' },
+      startedAt: new Date('2026-05-19T00:00:00Z'),
+      answeredAt: new Date('2026-05-19T00:00:02Z'),
+      endedAt: null,
+      createdAt: new Date('2026-05-19T00:00:00Z'),
+    };
+    const prisma = {
+      webhookEvent: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({}),
+      },
+      phoneNumber: { findUnique: vi.fn() },
+      call: {
+        findUnique: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(parent),
+        update: vi.fn().mockResolvedValue(parent),
+        create: vi.fn(),
+      },
+    };
+    const { service, realtime } = buildService({ prisma });
+
+    await service.handleStatus({
+      CallSid: 'CA-child',
+      ParentCallSid: 'CA-parent',
+      CallStatus: 'busy',
+      Direction: 'outbound-dial',
+      SipResponseCode: '603',
+    });
+
+    const data = prisma.call.update.mock.calls[0][0].data;
+    expect(data).not.toHaveProperty('status');
+    expect(data).not.toHaveProperty('durationSeconds');
+    expect(data).not.toHaveProperty('endedAt');
+    // The reason is kept so the Dial page can say what actually happened.
+    expect(data.rawPayload).toEqual(expect.objectContaining({ SipResponseCode: '603' }));
+    expect(realtime.callStatusUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the destination leg SIP code when the browser leg ends afterwards', async () => {
+    const parent = {
+      id: 'c1',
+      phoneNumberId: 'pn1',
+      twilioCallSid: 'CA-parent',
+      parentCallSid: null,
+      direction: CallDirection.OUTBOUND,
+      fromE164: '+15552222222',
+      toE164: '+15551111111',
+      selectedCallerId: '+15552222222',
+      destinationE164: '+15551111111',
+      status: CallStatus.BUSY,
+      durationSeconds: null,
+      price: null,
+      priceUnit: null,
+      rawPayload: { CallStatus: 'busy', SipResponseCode: '603' },
+      startedAt: new Date('2026-05-19T00:00:00Z'),
+      answeredAt: null,
+      endedAt: new Date('2026-05-19T00:00:03Z'),
+      createdAt: new Date('2026-05-19T00:00:00Z'),
+    };
+    const prisma = {
+      webhookEvent: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({}),
+      },
+      phoneNumber: { findUnique: vi.fn() },
+      call: {
+        findUnique: vi.fn().mockResolvedValue(parent),
+        update: vi.fn().mockResolvedValue(parent),
+        create: vi.fn(),
+      },
+    };
+    const { service } = buildService({ prisma });
+
+    await service.handleStatus({
+      CallSid: 'CA-parent',
+      CallStatus: 'completed',
+      CallDuration: '0',
+      Price: '-0.005',
+      PriceUnit: 'USD',
+    });
+
+    const data = prisma.call.update.mock.calls[0][0].data;
+    expect(data.status).toBe(CallStatus.BUSY);
+    expect(data.rawPayload).toEqual(expect.objectContaining({ SipResponseCode: '603' }));
+  });
+
+  it('marks a call busy from the destination leg without taking its duration', async () => {
+    const parent = {
+      id: 'c1',
+      phoneNumberId: 'pn1',
+      twilioCallSid: 'CA-parent',
+      parentCallSid: null,
+      direction: CallDirection.OUTBOUND,
+      fromE164: '+15552222222',
+      toE164: '+15551111111',
+      selectedCallerId: '+15552222222',
+      destinationE164: '+15551111111',
+      status: CallStatus.RINGING,
+      durationSeconds: null,
+      price: null,
+      priceUnit: null,
+      rawPayload: null,
+      startedAt: new Date('2026-05-19T00:00:00Z'),
+      answeredAt: null,
+      endedAt: null,
+      createdAt: new Date('2026-05-19T00:00:00Z'),
+    };
+    const prisma = {
+      webhookEvent: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({}),
+      },
+      phoneNumber: { findUnique: vi.fn() },
+      call: {
+        findUnique: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(parent),
+        update: vi.fn().mockResolvedValue({ ...parent, status: CallStatus.BUSY }),
+        create: vi.fn(),
+      },
+    };
+    const { service } = buildService({ prisma });
+
+    await service.handleStatus({
+      CallSid: 'CA-child',
+      ParentCallSid: 'CA-parent',
+      CallStatus: 'busy',
+      CallDuration: '0',
+      Direction: 'outbound-dial',
+      SipResponseCode: '486',
+    });
+
+    const data = prisma.call.update.mock.calls[0][0].data;
+    expect(data.status).toBe(CallStatus.BUSY);
+    expect(data.endedAt).toBeInstanceOf(Date);
+    expect(data).not.toHaveProperty('durationSeconds');
+  });
+
+  it('does not let a late busy callback downgrade its own answered call', async () => {
+    const answered = {
+      id: 'c1',
+      phoneNumberId: 'pn1',
+      twilioCallSid: 'CA1',
+      parentCallSid: null,
+      direction: CallDirection.OUTBOUND,
+      fromE164: '+15552222222',
+      toE164: '+15551111111',
+      selectedCallerId: '+15552222222',
+      destinationE164: '+15551111111',
+      status: CallStatus.IN_PROGRESS,
+      durationSeconds: null,
+      price: null,
+      priceUnit: null,
+      rawPayload: null,
+      startedAt: new Date('2026-05-19T00:00:00Z'),
+      answeredAt: new Date('2026-05-19T00:00:02Z'),
+      endedAt: null,
+      createdAt: new Date('2026-05-19T00:00:00Z'),
+    };
+    const prisma = {
+      webhookEvent: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({}),
+      },
+      phoneNumber: { findUnique: vi.fn() },
+      call: {
+        findUnique: vi.fn().mockResolvedValue(answered),
+        update: vi.fn().mockResolvedValue(answered),
+        create: vi.fn(),
+      },
+    };
+    const { service } = buildService({ prisma });
+
+    await service.handleStatus({ CallSid: 'CA1', CallStatus: 'busy', SipResponseCode: '603' });
+
+    const data = prisma.call.update.mock.calls[0][0].data;
+    expect(data.status).toBe(CallStatus.IN_PROGRESS);
+  });
+
   it('updates the parent outbound call when Twilio sends a child Number leg status', async () => {
     const parent = {
       id: 'c1',
