@@ -1,0 +1,7 @@
+<configuration name="local_stream.conf" description="Stream files from local disk">
+  <!-- No music-on-hold assets are installed in this image, so the stream points at an
+       existing directory rather than a sounds tree that does not exist. Without this file
+       mod_local_stream fails to initialise and refuses to load. -->
+  <directory name="default" path="/var/lib/freeswitch/recordings" rate="8000">
+  </directory>
+</configuration>

@@ -30,6 +30,6 @@
 
     <!-- Warn level: errors and warnings to the console, full detail to the logfile. Raise to
          debug when diagnosing a registration problem. -->
-    <param name="loglevel" value="warning"/>
+    <param name="loglevel" value="debug"/>
   </settings>
 </configuration>

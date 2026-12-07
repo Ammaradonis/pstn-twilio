@@ -1,18 +1,1 @@
-<!--
-  Deployment-supplied preprocessor variables.
-
-  THIS FILE IS OVERWRITTEN AT CONTAINER START by `scripts/entrypoint.sh`, from environment
-  variables. It is committed empty so that a checkout never contains an address or a
-  secret, and so that the include in `freeswitch.xml` always resolves.
-
-  It must contain `<X-PRE-PROCESS cmd="set" .../>` directives, NOT a `<configuration>`
-  block: `$${...}` are expanded while the configuration tree is parsed, so a value that
-  arrives as a normal configuration param is far too late and leaves the literal
-  `$${public_ip}` in SDP and in the SIP Contact header.
-
-  If this file is empty when FreeSWITCH starts, `$${public_ip}` expands to nothing and the
-  media server advertises an empty address — which is why the entrypoint refuses to start
-  without SOFTPHONE_PUBLIC_IP and writes this file before exec'ing the switch.
--->
-<include>
-</include>
+<!-- Written at container start by scripts/entrypoint.sh. Empty in git: no address, no secret. -->

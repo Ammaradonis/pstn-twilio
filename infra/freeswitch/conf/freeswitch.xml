@@ -1,58 +1,13 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!--
-  FreeSWITCH main configuration.
-
-  STRUCTURE, because getting it wrong is silent and expensive:
-
-    <document type="freeswitch/xml">
-      <X-PRE-PROCESS .../>          var includes, FIRST
-      <section name="configuration"> autoload_configs/*.xml
-      <section name="dialplan">      dialplan/*.xml
-      <section name="directory">     directory/*.xml
-    </document>
-
-  The `section` elements are DIRECT CHILDREN of `document`. There is deliberately no
-  `configuration name="freeswitch"` wrapper around them — and this file previously had one,
-  which is why it must stay documented.
-
-  FreeSWITCH looks up a config with `switch_xml_open_cfg`, which searches only the DIRECT
-  children of the root for a `configuration` element with a matching `name`. With the wrapper
-  present, every autoload config became a GRANDCHILD: the preprocessor still registered them
-  (so the preprocessed dump listed `modules.conf`, `sofia.conf`, `acl.conf` — they look
-  present), but the loader could not find any of them and logged only
-
-      [CONSOLE] switch_loadable_module.c:2442 open of modules.conf failed
-
-  with zero loadable modules starting. `mod_console` is not loaded either, so the console log
-  is nearly silent and the failure looks like a missing-library problem. It is not.
-
-  The vars includes must still come first: the dollar-brace variables are preprocessor
-  variables, expanded while these files are parsed. A later vars file leaves every public_ip,
-  esl_password and carrier_sip_domain reference as a literal string, which produces a media
-  server that starts happily and advertises an empty public address.
-
-  NOTE FOR EDITORS: an XML comment may not contain a double hyphen sequence, nor the
-  four-character comment opener. Quoting a literal error message containing either makes the
-  whole file unparseable, and FreeSWITCH then crash-loops. Parse this file with any XML parser
-  before restarting.
-
-  Core settings (RTP port range, database, session limits) live in
-  `autoload_configs/switch.conf.xml`, and the module list in
-  `autoload_configs/modules.conf.xml` — not here.
--->
+<?xml version="1.0"?>
 <document type="freeswitch/xml">
   <X-PRE-PROCESS cmd="include" data="vars_generated.xml"/>
   <X-PRE-PROCESS cmd="include" data="vars.xml"/>
 
-  <section name="configuration" description="Various Configurations">
+  <section name="configuration" description="Various Configuration">
     <X-PRE-PROCESS cmd="include" data="autoload_configs/*.xml"/>
   </section>
 
   <section name="dialplan" description="Regex/XML Dialplan">
     <X-PRE-PROCESS cmd="include" data="dialplan/*.xml"/>
-  </section>
-
-  <section name="directory" description="User Directory">
-    <X-PRE-PROCESS cmd="include" data="directory/*.xml"/>
   </section>
 </document>

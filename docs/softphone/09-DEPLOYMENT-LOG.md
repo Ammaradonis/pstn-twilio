@@ -264,81 +264,131 @@ was queried. Reading the absence of a CLI verb as the absence of a module cost a
 which is not the same as "the module failed to load". `show modules` is the authoritative check,
 and a foreground `-nf` run with `loglevel=debug` is the authoritative trace.
 
----
+### D17 — CRITICAL: an empty variable made the entire SIP layer look absent
 
-## 4. Where the deployment stopped, and exactly how to resume
+`vars.xml` carried `<X-PRE-PROCESS cmd="set" data="public_ip="/>` as a placeholder, and it is
+included **after** `vars_generated.xml` (which the entrypoint writes with the real address). In
+FreeSWITCH's preprocessor the later assignment wins, so `public_ip` was blanked. The profiles then
+produced
 
-State of the host at hand-over (verified 2026-12-07, after a reboot that exercised the
-boot path):
-
-| Item             | State                                                                 |
-| ---------------- | --------------------------------------------------------------------- |
-| SSH              | works, key-only, from the operator ISP range `46.125.0.0/16`          |
-| nftables         | **enabled** and **active**, applied from `/etc/nftables.conf` at boot |
-| fail2ban         | active, `ignoreip` includes the operator range                        |
-| Coturn           | **running**; STUN answers on the public address; private peers denied |
-| FreeSWITCH       | **running, no crash loop**, 15 of 17 modules loaded                   |
-| Docker / compose | running; both services `restart: unless-stopped`                      |
-| Disk / memory    | 18 GB of 76 GB used; 793 MB of 3.7 GiB used, 2.9 GiB available        |
-
-**The one blocker: `mod_sofia` does not load.** Consequences: no SIP profiles, nothing on
-7443, no registration, no calls. `mod_local_stream` fails alongside it.
-
-### What has been ruled out, with evidence
-
-| Ruled out                              | Evidence                                                                                                                                         |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Missing module in the image            | `all 17 modules built … and the build and runtime lists agree`; `mod_sofia.so` present and `ldd` reports no unresolved dependencies              |
-| Module missing from the runtime list   | the container's `/etc/freeswitch/autoload_configs/modules.conf.xml` lists all 17, including `mod_sofia`                                          |
-| A bad _module list_ generally          | 15 of 17 load, including `mod_dialplan_xml` and `mod_say_en`                                                                                     |
-| `sofia.conf.xml` missing               | present and registered; `configuration name="sofia.conf"` appears in the preprocessed `freeswitch.xml.fsxml`                                     |
-| Duplicate/leftover profile files       | a stray file literally named `external.xml\r` was found and deleted; only `internal.xml` and `external.xml` remain                               |
-| Filesystem permissions on the database | `/var/lib/freeswitch/db` is writable by the `freeswitch` user (probe succeeded)                                                                  |
-| TLS key unreadable _before_ the fix    | the key was `root:root 0640`; now `10001:10001 0640` and readable — **and `mod_sofia` still fails**, so this was a real defect but not the cause |
-| The module list being ignored          | the runtime list is read; the earlier fallback-list behaviour ceased once `mod_dialplan_xml` was added                                           |
-
-### What is still untested, and is the next thing to do
-
-The decisive experiment — run FreeSWITCH with its own **`conf/minimal`** (unmodified) and see
-whether `mod_sofia` loads — was attempted but the remote command was mangled by CRLF in the
-transport and never executed. **That is the next step, and it cleanly separates "my config" from
-"this environment":**
-
-```sh
-cd /opt/softphone/infra/compose
-docker compose stop freeswitch
-set -a; . ./.env; set +a
-timeout 40 docker run --rm --network host \
-  -e SOFTPHONE_PUBLIC_IP -e FREESWITCH_ESL_PASSWORD \
-  -e FREESWITCH_XML_CURL_SECRET -e SOFTPHONE_API_URL \
-  -v /tmp/fsclean/conf/minimal:/etc/freeswitch:ro \
-  pstn-softphone/freeswitch:1.11.4 -nf -nonat | grep -i sofia
-docker compose start freeswitch
+```xml
+<param name="ext-sip-ip" value=""/>
 ```
 
-- If `mod_sofia` loads there, the fault is in `conf/sip_profiles/*.xml` or `vars.xml`, and the
-  fix is to abandon the hand-derived profiles and layer this deployment's settings onto
-  `conf/minimal` instead.
-- If it fails there too, the fault is environmental — most likely the privilege drop
-  (`-u freeswitch`) interacting with something mod_sofia initialises — and the next probe is to
-  run the container **without** `-u freeswitch` to confirm.
+and sofia rejects an empty advertised address:
 
-### Honest assessment of the approach
+```
+[DEBUG] sofia.c:4745 ext-sip-ip []
+[ERR]   sofia.c:5299 Invalid ext-sip-ip
+[CRIT]  switch_loadable_module.c:1815 Error Loading module mod_sofia.so
+```
 
-The FreeSWITCH configuration was written by hand from documentation rather than derived from a
-known-good upstream tree, and that produced a long tail of silent failures: a missing `vars.xml`
-include, a non-existent `sofia.conf.xml`, two profiles bound to one port, wrappers in the wrong
-element, an unclosed comment, missing variables, and a missing `mod_dialplan_xml`. Each was
-individually small; together they cost the majority of the deployment effort.
+**The consequence was disproportionate to the cause**: `mod_sofia` did not load, so no profiles
+existed, nothing listened on 7443, `sofia status` answered "Command not found", and **nothing was
+logged at all at the configured warning level**. That reads exactly like a missing or broken
+module, which is why this cost the longest debugging arc in the deployment.
 
-**The recommendation for anyone continuing:** stop hand-writing this tree. Copy
-`conf/minimal` (or `conf/vanilla`) wholesale, then apply this deployment's settings as a small,
-reviewable diff, testing after each group of changes. The deployment's requirements are narrow —
-one WebRTC profile on 7443, one carrier gateway on 5060, two dialplan contexts, an API-served
-directory — and all of them can be expressed as edits to a working base rather than as an
-original tree.
+**How it was found, and the method worth reusing:** the module list, image contents, library
+resolution, file permissions and database writability all came back clean, because none of them
+were the problem. It was found by running FreeSWITCH in the **foreground** with `-nf` and
+`loglevel=debug` and reading the `[ERR]` line immediately above the `[CRIT]`. The `[CRIT]` alone
+says nothing; the line above it names the offending parameter.
 
-## 5. What the deployment has verified so far
+**Fixed:** the placeholder is gone from `vars.xml`, which now states explicitly that it must never
+define a variable that `vars_generated.xml` supplies.
+
+**A placeholder is not harmless.** An empty default is indistinguishable from a real value until
+something rejects it, and when it is rejected the error arrives far from the cause.
+
+### D18 — `mod_local_stream` failed for want of `local_stream.conf.xml`
+
+`Open of local_stream.conf failed`, then `[CRIT] Error Loading module mod_local_stream.so`. The
+stream path defaulted to a `sounds_dir` this image never installs, because the build runs
+`make install` and not `sounds-install`.
+
+**Fixed:** `autoload_configs/local_stream.conf.xml` points the stream at an existing directory, so
+music-on-hold is silent rather than absent-and-failing. The module is kept rather than dropped so
+that the build-time assertion that the build and runtime module lists agree continues to hold.
+
+### D19 — METHOD: hand-writing the config was the real defect
+
+Every fault above shares one cause: the configuration was authored from documentation rather than
+derived from a known-good tree, and FreeSWITCH reports almost none of these mistakes. Nine silent
+failures accumulated — a missing `vars.xml` include, a nonexistent `sofia.conf.xml`, two profiles
+on one port, wrappers in the wrong element, an unclosed comment, missing variables, a missing
+`mod_dialplan_xml`, the blanked `public_ip`, and a missing `local_stream.conf`.
+
+**What finally worked:** FreeSWITCH's own `conf/minimal` was verified to load `mod_sofia` and start
+its profiles, then used as the **base**, with this deployment's settings layered on as a small
+reviewable overlay. The unknown number of remaining divergences dropped to zero in one step,
+because the base was known-good rather than merely plausible.
+
+`infra/verify/compose-from-minimal.sh` reproduces the composition;
+`infra/verify/promote-config.sh` promotes it to the live tree.
+
+**The transferable lesson:** when a configuration format fails silently by design, do not author it
+from a specification. Start from a working example and diff toward the target. Every hour spent
+bisecting a hand-built tree was an hour a `cp -a` at the start would have saved.
+
+---
+
+## 4. The SIP layer is up — verified
+
+After D17 was fixed, the stack came up completely:
+
+| Check                              | Result                                                                |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| Container health                   | **healthy** — the healthcheck passes for the first time               |
+| Loadable modules                   | **17 of 17**                                                          |
+| `external` profile                 | **RUNNING**, `sip:mod_sofia@2.31.210.157:5060`                        |
+| `internal` profile                 | **RUNNING**, `sip:mod_sofia@2.31.210.157:5070`                        |
+| WSS                                | **listening** on `2.31.210.157:7443`                                  |
+| Carrier gateway `external::bulkvs` | defined, **UP**, `NOREG` — correct for an IP-authenticated trunk      |
+| Advertised address                 | `ext-sip-ip [2.31.210.157]` — the public address, not the container's |
+
+`NOREG` is expected and correct: BulkVS authenticates this trunk by source address, so there is no
+registration to perform. `UP` means the gateway is configured and ready.
+
+## 5. Host state and what is still outstanding
+
+Host, verified 2026-12-07 after a reboot that exercised the boot path:
+
+| Item             | State                                                                      |
+| ---------------- | -------------------------------------------------------------------------- |
+| SSH              | key-only, from the operator ISP range `46.125.0.0/16`                      |
+| nftables         | **enabled** and **active**, applied from `/etc/nftables.conf` at boot      |
+| fail2ban         | active, `ignoreip` includes the operator range                             |
+| Coturn           | **running**; STUN answers on the public address; private peers denied      |
+| FreeSWITCH       | **running and healthy**; 17 of 17 modules; 2 profiles RUNNING; WSS on 7443 |
+| Docker / compose | running; both services `restart: unless-stopped`                           |
+| CPU / memory     | 4 vCPU / 8 GB (CPX32); under 1 GB in use                                   |
+| Disk             | **76 GB, against a 160 GB CPX32 volume** — see below                       |
+
+**The disk resize has not taken effect.** The block device still reports 81,923,145,728 bytes
+(76 GB) and `growpart` answers `NOCHANGE: partition 1 … cannot be grown`, while `resize2fs`
+reports nothing to do. Both messages confirm the same thing: the kernel never saw a larger
+device, so this is not a partition or filesystem problem and no amount of `growpart` will fix
+it. The provider applies the disk portion of a resize on a full power-off/power-on cycle, not on
+a reboot. Once the device reports 160 GB, `growpart` + `resize2fs` will reclaim the rest. Until
+then there is 55 GB free, which is ample.
+
+### Still outstanding
+
+| #   | Item                                            | Why it is not done                                                                                                                                                                                                                                                                                        |
+| --- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | SIP registration end-to-end                     | the API at `api.bestsoftphone.site` returns **404** for `/api/softphone/bridge/directory`, so `mod_xml_curl` has no directory to serve. That API is the Twilio-only deployment; the softphone module is not on it. Use `infra/verify/xml-curl-stub.py` to verify registration with no API and no carrier. |
+| 2   | Loopback call with audio                        | depends on 1                                                                                                                                                                                                                                                                                              |
+| 3   | Production FQDN + CA-signed TLS                 | TLS is still **self-signed** (CN `softphone-staging.local`), so a browser will refuse the WSS connection. The listener itself is up and verified.                                                                                                                                                         |
+| 4   | BulkVS trunk + portal IPs                       | needs the portal. `trusted-carriers` admits nothing today, which is the correct deny-all state before verification.                                                                                                                                                                                       |
+| 5   | Disk growth                                     | see above; needs a provider power-off cycle                                                                                                                                                                                                                                                               |
+| 6   | DNS, Postgres/Redis for the API, R2 credentials | deployment inputs not yet supplied                                                                                                                                                                                                                                                                        |
+
+### Deliberately not done
+
+No carrier call, no DID purchase, no Terraform apply, no production DNS, no live Twilio change.
+Nothing billable was created by this work.
+
+## 6. What the deployment has verified so far
 
 | Item                                           | Status | Evidence                                                                                                                                          |
 | ---------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -351,15 +401,37 @@ original tree.
 | TURN allocations are granted to a client       | ◐      | `turnutils_uclient` completes an allocation; the _negative_ control (wrong credential) was not cleanly distinguishable with this harness — see §5 |
 | Secrets generated on-host, never printed       | ✅     | 64 chars each, mode 0600, root-only                                                                                                               |
 | Coturn config renders with no placeholder left | ✅     | `gen-dev-config.sh` refuses to emit a file with `__TOKEN__` remaining                                                                             |
-| FreeSWITCH starts with this configuration      | ⏳     | image build in progress                                                                                                                           |
+| FreeSWITCH image builds from source            | ✅     | 17 modules compiled; `/usr/local/freeswitch/lib/freeswitch/mod`; every module's dependencies resolve under `ldd`                                  |
+| Container boots and passes its healthcheck     | ✅     | `healthy`; the healthcheck drives `fs_cli` over the Event Socket, which exercises ESL auth, core status and the profile state                     |
+| Event Socket reachable with its ACL            | ✅     | `fs_cli` authenticates; `esl-loopback` (default deny, loopback node) admits it and nothing else                                                   |
+| Control plane answers                          | ✅     | `status`: "FreeSWITCH (Version 1.11.4-release git 795228a) is ready"                                                                              |
+| All configured modules load                    | ✅     | **17 of 17** — including `mod_sofia`, `mod_dialplan_xml` and `mod_xml_curl`                                                                       |
+| SIP profiles RUNNING                           | ✅     | `internal` on 5070 and `external` on 5060, both `RUNNING (0)`                                                                                     |
+| SIP over WSS listening                         | ✅     | `LISTEN 2.31.210.157:7443` (TCP)                                                                                                                  |
+| Public address advertised, not the container's | ✅     | `ext-sip-ip [2.31.210.157]`                                                                                                                       |
+| Carrier gateway defined                        | ✅     | `external::bulkvs` → `sip:sip.bulkvs.com`, State `UP`, `NOREG` (IP-authenticated trunk: no registration is expected)                              |
+| Dialplan loads                                 | ✅     | `mod_dialplan_xml` present and the contexts are configured; **no extension has been executed yet** — see §7                                       |
+| Mailbox-free: no default credentials in config | ✅     | `xml_rpc.conf.xml` (which carried `worksnot`) removed; `default_password` is a deliberate unusable string; no duplicate keys                      |
 
-## 6. What the deployment has NOT yet verified
+Two rows deserve emphasis because they were wrong before and are now proved: the module that
+implements the dialplan (`mod_dialplan_xml`) is loaded, and the advertised address is the public
+one. Both were silently absent for most of this deployment.
 
-Unchanged from `05-TEST-REPORT.md` §5 unless listed above: no call has been placed, no browser has
-registered, no audio has been measured, the database migration has not been run against a database,
-and no carrier trunk exists.
+## 7. What the deployment has NOT yet verified
 
-## 7. Honest note on the TURN test
+Unchanged from `05-TEST-REPORT.md` §5 unless listed above: **no call has been placed, no browser
+has registered, no audio has been measured**, the database migration has not been run against a
+database, and no carrier trunk exists.
+
+Specifically, the SIP layer being _up_ is not the same as the platform _working_:
+
+- no device has registered over WSS — that needs a directory, and the API returns 404 (see §5);
+- no extension in either dialplan context has executed, so the emergency refusal and the
+  NANPA-only pattern are **loaded but untested**;
+- the TLS certificate is self-signed, so a real browser will reject the WSS connection;
+- no media has traversed the RTP window.
+
+## 8. Honest note on the TURN test
 
 `turnutils_uclient`'s "Total connect time" is **not** a reliable authentication oracle: across
 repeated runs the same credential produced both `0` and `1`, and the wrong-credential case was not
