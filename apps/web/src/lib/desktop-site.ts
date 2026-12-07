@@ -122,13 +122,26 @@ export function enableDesktopLayout(doc: Document = document, win: Window = wind
   const root = doc.documentElement;
   const update = () => {
     const landscape = win.matchMedia?.('(orientation: landscape)').matches === true;
-    root.style.setProperty('--safe-scale', String(safeAreaScale(win.screen, landscape)));
+    const scale = String(safeAreaScale(win.screen, landscape));
+    // Safari applies the new viewport a moment later, and on a full page load
+    // it sometimes left the console's elements with the old --safe-scale
+    // (seen on the iPhone 18 Pro: two reloads out of three kept 34px instead
+    // of 83px at the bottom). Setting the same value again does nothing there;
+    // taking it away and computing styles once makes Safari pass the real
+    // value down again.
+    root.style.removeProperty('--safe-scale');
+    void win.getComputedStyle?.(root).getPropertyValue('--safe-scale');
+    root.style.setProperty('--safe-scale', scale);
   };
   update();
+  // Again once Safari has switched to the new viewport, which fires resize, and
+  // on the next frame in case it already had.
+  const frame = win.requestAnimationFrame?.(update);
   win.addEventListener('resize', update);
   win.addEventListener('orientationchange', update);
 
   return () => {
+    if (frame !== undefined) win.cancelAnimationFrame?.(frame);
     win.removeEventListener('resize', update);
     win.removeEventListener('orientationchange', update);
     root.style.removeProperty('--safe-scale');
