@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ICE_MAX_WAIT_MS,
   ICE_RELAY_GRACE_MS,
+  SESSION_TIMER_SECONDS,
   createJssipTransport,
   installIceReadyPolicy,
 } from './sip-transport';
@@ -223,6 +224,13 @@ describe('outgoing calls through JsSIP', () => {
     const intentId = '0b9f6a52-3c1d-4e8f-9a7b-1c2d3e4f5a6b';
     await transport.call('sip:12125550199@softphone.invalid', { intentId });
     expect(ua.callOptions[0]).toMatchObject({ extraHeaders: [`X-Softphone-Intent: ${intentId}`] });
+  });
+
+  it('offers a 120 s session timer, the switch minimum, so the INVITE is not refused with 422', async () => {
+    const { transport, ua } = await startedTransport();
+    await transport.call('sip:12125550199@softphone.invalid');
+    expect(SESSION_TIMER_SECONDS).toBe(120);
+    expect(ua.callOptions[0]).toMatchObject({ sessionTimersExpires: 120 });
   });
 
   it('never puts anything but a UUID into the intent header', async () => {

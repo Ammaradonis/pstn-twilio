@@ -67,6 +67,17 @@ export interface PlaceCallOptions extends CallMediaOptions {
 /** Intent ids are UUIDs. Anything else is not sent, so it cannot inject a header. */
 const INTENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * The session timer an outgoing call offers (`Session-Expires`), in seconds.
+ *
+ * JsSIP's default is 90, the RFC 4028 floor, but FreeSWITCH answers anything under 120
+ * with "422 Session Interval Too Small" (`Min-SE: 120`), and JsSIP 3.x does not retry
+ * after a 422. Every browser call then fails before authentication. Measured against
+ * the production switch on 2026-12-07: 90 → 422, 120 → accepted. The profile's
+ * `minimum-session-expires` parameter does not change that answer.
+ */
+export const SESSION_TIMER_SECONDS = 120;
+
 export function intentHeaders(intentId: string | undefined): string[] {
   return intentId && INTENT_ID.test(intentId) ? [`X-Softphone-Intent: ${intentId}`] : [];
 }
@@ -335,6 +346,7 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
       try {
         session = ua.call(uri, {
           extraHeaders: intentHeaders(callOptions?.intentId),
+          sessionTimersExpires: SESSION_TIMER_SECONDS,
           mediaConstraints: audioConstraints(callOptions),
           pcConfig: { iceServers: iceServers as RTCIceServer[] },
           rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
