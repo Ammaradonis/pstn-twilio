@@ -75,5 +75,11 @@
 
     <!-- Answer the codecs the browser offers rather than re-negotiating every one. -->
     <param name="inbound-late-negotiation" value="true"/>
+
+    <!-- Accept the browser's session timer. JsSIP 3.x sends `Session-Expires: 90` (the
+         RFC 4028 minimum) on every INVITE and does not retry after a 422. FreeSWITCH's
+         default minimum is 120, so without this every browser call is refused with
+         "422 Session Interval Too Small" before authentication or the dialplan. -->
+    <param name="minimum-session-expires" value="90"/>
   </settings>
 </profile>
