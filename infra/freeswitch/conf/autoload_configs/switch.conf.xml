@@ -1,0 +1,35 @@
+<!--
+  Core (switch) configuration.
+
+  These were previously in `freeswitch.xml` inside a `global_settings` block, which is where
+  the stock configuration does NOT put them: core settings belong to a configuration named
+  `switch.conf`, and the RTP port range and session limits are read from here at start-up.
+
+  Nothing secret and no address appears in this file — `$${...}` variables come from
+  `vars.xml` and the generated `vars_generated.xml`.
+-->
+<configuration name="switch.conf" description="Core Configuration">
+  <settings>
+    <!-- The core database holds registrations and channel state across a restart. -->
+    <param name="core-db-dsn" value="sqlite:///var/lib/freeswitch/db/core.db"/>
+
+    <!-- The RTP window. Kept identical to the firewall matrix and to the container's
+         exposed range; 201 ports is ~100 concurrent calls at two ports each. -->
+    <param name="rtp-start-port" value="$${rtp_start_port}"/>
+    <param name="rtp-end-port" value="$${rtp_end_port}"/>
+
+    <!-- Session ceilings. These are NOT the per-user limits (those are enforced by the API);
+         they are the point at which the process refuses new work so it degrades instead of
+         collapsing. 1000 concurrent channels is far above the hardware's real capacity and is
+         a backstop, not a target. -->
+    <param name="max-sessions" value="1000"/>
+    <param name="sessions-per-second" value="30"/>
+
+    <!-- Leave a core of headroom so the media threads are not starved. -->
+    <param name="min-idle-cpu" value="10"/>
+
+    <!-- Warn level: errors and warnings to the console, full detail to the logfile. Raise to
+         debug when diagnosing a registration problem. -->
+    <param name="loglevel" value="warning"/>
+  </settings>
+</configuration>

@@ -1,0 +1,107 @@
+<!--
+  Global variables.
+
+  Three rules hold in this file:
+
+  1. **No secret is baked in.** Passwords come from the container environment via
+     `$${...}` overrides supplied at start, or from the directory lookup
+     (`mod_xml_curl`), never from a committed file.
+  2. **No imaginary address.** `public_ip` must be provided by the deployment. It is
+     the address FreeSWITCH advertises in SDP and Contact, and it must be the actual
+     public egress IP of this host — not the browser's address, and not a guess.
+  3. **No default password path.** The stock `default_password` of `1234` and the
+     default 1000-1019 extensions are absent by construction: this configuration does
+     not define them, and `default_password` is set to a value that cannot be guessed
+     because the directory is served by the API.
+-->
+<include>
+  <!-- The machine's own address, used for binding. In a container this is the
+       container's address; the public address is advertised separately below. -->
+  <X-PRE-PROCESS cmd="set" data="local_ip_v4=auto"/>
+
+  <!-- The address advertised to peers. MUST be set by the deployment. -->
+  <X-PRE-PROCESS cmd="set" data="public_ip="/>
+
+  <!--
+    VARIABLES REQUIRED BY THE SIP PROFILES.
+
+    These are the names FreeSWITCH's own `conf/vanilla/sip_profiles/*.xml` expects, and the
+    profiles here are derived from those files. They must be defined even though this
+    deployment sets the concrete values elsewhere:
+
+    an UNDEFINED `$${...}` expands to nothing, so `<param name="sip-port" value="$${internal_sip_port}"/>`
+    becomes `sip-port=""`, the profile fails to initialise, and **mod_sofia refuses to load** —
+    which surfaces only as `sofia status` reporting "Command not found", with no error line
+    anywhere at warning level. That single omission cost the longest debugging arc in this
+    deployment.
+  -->
+  <X-PRE-PROCESS cmd="set" data="internal_sip_port=5070"/>
+  <X-PRE-PROCESS cmd="set" data="internal_tls_port=5061"/>
+  <X-PRE-PROCESS cmd="set" data="internal_auth_calls=true"/>
+  <X-PRE-PROCESS cmd="set" data="external_sip_port=5060"/>
+  <X-PRE-PROCESS cmd="set" data="external_rtp_ip=$${public_ip}"/>
+  <X-PRE-PROCESS cmd="set" data="external_sip_ip=$${public_ip}"/>
+  <X-PRE-PROCESS cmd="set" data="sip_tls_version=tlsv1.2,tlsv1.3"/>
+
+  <!-- Deliberately unusable: no account may ever authenticate with a default password, and
+       the real directory is served by the API over mod_xml_curl. -->
+  <X-PRE-PROCESS cmd="set" data="default_password=UNUSABLE-no-default-password"/>
+
+  <!-- Directory layout. FreeSWITCH's own files reference these names. -->
+  <X-PRE-PROCESS cmd="set" data="conf_dir=/etc/freeswitch"/>
+  <X-PRE-PROCESS cmd="set" data="sounds_dir=/usr/local/freeswitch/share/freeswitch/sounds"/>
+  <X-PRE-PROCESS cmd="set" data="recordings_dir=/var/lib/freeswitch/recordings"/>
+  <X-PRE-PROCESS cmd="set" data="storage_dir=/var/lib/freeswitch/storage"/>
+  <X-PRE-PROCESS cmd="set" data="logfile_dir=/var/lib/freeswitch/log"/>
+  <X-PRE-PROCESS cmd="set" data="db_dir=/var/lib/freeswitch/db"/>
+  <X-PRE-PROCESS cmd="set" data="temp_dir=/var/lib/freeswitch/temp"/>
+  <!-- No music-on-hold assets are installed; silence is the honest fallback. -->
+  <X-PRE-PROCESS cmd="set" data="hold_music=silence_stream://-1"/>
+
+  <!-- Domain used for device registration and as the SIP realm. -->
+  <X-PRE-PROCESS cmd="set" data="softphone_domain=softphone.internal"/>
+
+  <!-- Carrier. BulkVS documents UDP/TCP on 5060 only; there is no TLS/5061 and no
+       _sips._tcp SRV record, so the gateway is deliberately not configured for TLS. -->
+  <X-PRE-PROCESS cmd="set" data="carrier_sip_domain=sip.bulkvs.com"/>
+  <X-PRE-PROCESS cmd="set" data="carrier_sip_port=5060"/>
+  <X-PRE-PROCESS cmd="set" data="carrier_sip_transport=udp"/>
+  <X-PRE-PROCESS cmd="set" data="carrier_gateway_name=bulkvs"/>
+
+  <!-- RTP. A narrow, documented window rather than the conventional /16: the firewall
+       matrix has to be reviewable, and 200 ports is ~100 concurrent calls at 2 ports
+       each, which is far beyond the initial sizing. -->
+  <X-PRE-PROCESS cmd="set" data="rtp_start_port=16384"/>
+  <X-PRE-PROCESS cmd="set" data="rtp_end_port=16584"/>
+
+  <!-- Codec order. PCMU first: BulkVS documents G.711u and does not document Opus,
+       so PCMU end-to-end means the media server never transcodes. Opus stays as a
+       second preference for lossy mobile links, at the cost of a transcode. -->
+  <X-PRE-PROCESS cmd="set" data="global_codec_prefs=PCMU,OPUS"/>
+  <X-PRE-PROCESS cmd="set" data="outbound_codec_prefs=PCMU,OPUS"/>
+
+  <!-- Recording. Kept relative so the container can mount a spool volume. -->
+  <X-PRE-PROCESS cmd="set" data="recordings_spool=/var/lib/freeswitch/spool/recordings"/>
+  <!-- FreeSWITCH deletes recordings shorter than this. The API applies its own
+       minimum as well; setting it to 1 stops a legitimate short call being eaten. -->
+  <X-PRE-PROCESS cmd="set" data="record_min_sec=1"/>
+
+  <!-- Ghost-call guards. See docs/softphone/01-ARCHITECTURE.md AD-16.
+       NOTE the units: `rtp-timeout-sec` is SECONDS and is a profile parameter, while
+       `media_timeout` is MILLISECONDS and is a channel variable set in the dialplan.
+       Confusing the two is the single most common way to drop every call instantly. -->
+  <X-PRE-PROCESS cmd="set" data="session_timeout_sec=1800"/>
+  <X-PRE-PROCESS cmd="set" data="rtp_timeout_sec=30"/>
+  <X-PRE-PROCESS cmd="set" data="rtp_hold_timeout_sec=1800"/>
+  <X-PRE-PROCESS cmd="set" data="max_call_minutes=60"/>
+
+  <!-- Ring and answer bounds. -->
+  <X-PRE-PROCESS cmd="set" data="inbound_ring_seconds=25"/>
+  <X-PRE-PROCESS cmd="set" data="outbound_answer_timeout=45"/>
+  <X-PRE-PROCESS cmd="set" data="voicemail_max_seconds=120"/>
+
+  <!-- TLS material directory (mounted read-only). The WSS certificate must be a
+       CA-signed certificate for the FQDN browsers connect to; a self-signed one is
+       refused by every browser, and there is no production fallback here. -->
+  <X-PRE-PROCESS cmd="set" data="tls_dir=/etc/freeswitch/tls"/>
+</include>

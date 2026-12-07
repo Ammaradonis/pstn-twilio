@@ -35,6 +35,12 @@ function corsOrigins(config: ConfigService): string[] {
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: ['error', 'warn', 'log'],
+    // Keeps the exact bytes of every request body on `req.rawBody`.
+    // The FreeSWITCH bridge signs the body it posted, so its signature can only be
+    // verified against the bytes that arrived rather than against a re-serialised
+    // object. Costs one buffer per in-flight request; nothing reads it except
+    // SoftphoneBridgeGuard, and the Twilio path is unaffected.
+    rawBody: true,
   });
   // Vapi end-of-call reports carry full transcripts and message logs, which
   // exceed the default 100 KB JSON limit.

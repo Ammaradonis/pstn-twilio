@@ -88,17 +88,22 @@ enum AiCallStatus {
 }
 
 model User {
-  id           String    @id @default(uuid())
-  email        String    @unique
-  passwordHash String?   @map("password_hash")
-  role         UserRole  @default(OWNER)
-  createdAt    DateTime  @default(now()) @map("created_at")
-  updatedAt    DateTime  @updatedAt @map("updated_at")
-  lastLoginAt  DateTime? @map("last_login_at")
-  disabledAt   DateTime? @map("disabled_at")
+  id              String    @id @default(uuid())
+  email           String    @unique
+  passwordHash    String?   @map("password_hash")
+  role            UserRole  @default(OWNER)
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  lastLoginAt     DateTime? @map("last_login_at")
+  disabledAt      DateTime? @map("disabled_at")
   // Which web app the user signs in to: "console" (the softphone console) or
   // "voice" (the phone-style app with calls, messages, voicemail and contacts).
-  experience   String    @default("console")
+  experience      String    @default("console")
+  // Access to the independent FreeSWITCH + BulkVS portal at /softphone/*. This is
+  // deliberately NOT derived from `experience`: the new portal is a separate
+  // provider with its own runtime, and an account may use either, both or neither.
+  // Defaults to false, so enabling it is always an explicit act.
+  softphoneAccess Boolean   @default(false) @map("softphone_access")
 
   sessions            Session[]
   phoneNumbers        PhoneNumber[]
@@ -123,6 +128,13 @@ model User {
   smsCampaign         SmsCampaign?
   smsCampaignSends    SmsCampaignSend[]
   metaAdOutreach      MetaAdOutreach[]
+  softphoneSettings   SoftphoneSettings?
+  softphoneDevices    SoftphoneDevice[]
+  softphoneCalls      SoftphoneCall[]
+  softphoneIntents    SoftphoneCallIntent[]
+  softphoneNumbers    SoftphoneNumber[]
+  softphoneRecordings SoftphoneRecording[]
+  softphoneVoicemails SoftphoneVoicemail[]
 
   @@map("users")
 }
@@ -935,4 +947,415 @@ model ReadMarker {
 
   @@id([userId, key])
   @@map("read_markers")
+}
+
+// ===========================================================================
+// FREESWITCH + BULKVS SOFTPHONE  (/softphone/*)
+//
+// An independent telephony platform added alongside the Twilio one. Nothing in
+// this section references, alters or constrains the Twilio tables above, and no
+// Twilio credential, webhook, TwiML or script reads from it. The two call logs
+// are deliberately separate: PhoneNumber.twiglio… is NOT NULL by design, and
+// making it nullable to admit a BulkVS DID would weaken a live uniqueness
+// constraint on production data.
+//
+// `provider` is a discriminator on every table so a future cross-provider view
+// or a second carrier (SignalWire) is an additive change, not a migration.
+// ===========================================================================
+
+enum TelephonyProvider {
+  TWILIO
+  FREESWITCH
+  BULKVS
+}
+
+enum SoftphoneCallDirection {
+  INBOUND
+  OUTBOUND
+}
+
+// Ordered by progress; `SoftphoneCall.statusRank` stores the ordinal so a late
+// event can never move a call backwards (an answered call cannot become missed).
+enum SoftphoneCallStatus {
+  INITIATED
+  RINGING
+  ANSWERED
+  HELD
+  COMPLETED
+  BUSY
+  FAILED
+  NO_ANSWER
+  CANCELED
+}
+
+enum SoftphoneLegRole {
+  A
+  B
+}
+
+enum SoftphoneRecordingStatus {
+  IN_PROGRESS
+  COMPLETED
+  ABSENT
+  FAILED
+}
+
+model SoftphoneSettings {
+  userId              String            @id @map("user_id")
+  // The portal is usable only when this is true AND User.softphoneAccess is true.
+  enabled             Boolean           @default(false)
+  // The carrier the dialer is bound to. FreeSWITCH is the media server either way.
+  provider            TelephonyProvider @default(BULKVS)
+  ringSeconds         Int               @default(25) @map("ring_seconds")
+  doNotDisturb        Boolean           @default(false) @map("do_not_disturb")
+  doNotDisturbUntil   DateTime?         @map("do_not_disturb_until")
+  voicemailEnabled    Boolean           @default(true) @map("voicemail_enabled")
+  voicemailMaxSeconds Int               @default(120) @map("voicemail_max_seconds")
+  // Ghost-call and toll-fraud bounds. Enforced server-side, not just in the UI.
+  maxConcurrentCalls  Int               @default(2) @map("max_concurrent_calls")
+  maxCallMinutes      Int               @default(60) @map("max_call_minutes")
+  maxDailyMinutes     Int               @default(300) @map("max_daily_minutes")
+  deviceLimit         Int               @default(8) @map("device_limit")
+  // Recording stays off until an operator switches it on deliberately: consent
+  // rules differ by jurisdiction and a default-on recorder is a legal hazard.
+  recordingEnabled    Boolean           @default(false) @map("recording_enabled")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("softphone_settings")
+}
+
+// One browser or installed app. The id is generated by the device itself, so a
+// reload keeps its identity and its SIP credential lineage.
+model SoftphoneDevice {
+  id               String    @id
+  userId           String    @map("user_id")
+  name             String
+  platform         String?
+  userAgent        String?   @map("user_agent")
+  // Last link state reported by the runtime, for the diagnostics page.
+  linkState        String?   @map("link_state")
+  lastSeenAt       DateTime  @default(now()) @map("last_seen_at")
+  lastRegisteredAt DateTime? @map("last_registered_at")
+  revokedAt        DateTime? @map("revoked_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  user        User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentials SoftphoneCredential[]
+  // Deliberately no back-relation to SoftphoneCall: SoftphoneCall.deviceId is a
+  // plain nullable string so that revoking or pruning a device never deletes or
+  // cascades into call history.
+
+  @@index([userId])
+  @@map("softphone_devices")
+}
+
+// Per-device SIP credential. Short-lived, rotatable, revocable, and never a
+// permanent password. Only the digest A1 value is stored; the plaintext exists in
+// exactly one HTTP response and is never logged.
+model SoftphoneCredential {
+  id            String    @id @default(uuid())
+  deviceId      String    @map("device_id")
+  userId        String    @map("user_id")
+  // The SIP username FreeSWITCH sees, e.g. sp_K3M4N2Q7XJ5B2W4A. Globally unique
+  // so two devices can never authenticate as each other.
+  username      String    @unique
+  // MD5(username:realm:password) — the RFC 2617 "A1" value, which FreeSWITCH's
+  // directory accepts as <param name="a1-hash">. This is NOT the password, and it
+  // is useless outside this realm, but it cannot be a slow KDF: the media server
+  // needs a value it can verify a digest against without holding the cleartext.
+  // The cleartext itself exists only in the mint response and is never persisted.
+  a1Hash        String    @map("a1_hash")
+  realm         String
+  expiresAt     DateTime  @map("expires_at")
+  revokedAt     DateTime? @map("revoked_at")
+  // Set when this credential replaced an older one, so rotation is auditable.
+  rotatedFromId String?   @map("rotated_from_id")
+  lastUsedAt    DateTime? @map("last_used_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  device SoftphoneDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, expiresAt])
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("softphone_credentials")
+}
+
+// A DID owned through the new provider. Capabilities are recorded per number and
+// default to the conservative answer: voice yes, everything else no.
+model SoftphoneNumber {
+  id                String            @id @default(uuid())
+  provider          TelephonyProvider @default(BULKVS)
+  userId            String?           @map("user_id")
+  phoneNumberE164   String            @unique @map("phone_number_e164")
+  friendlyName      String?           @map("friendly_name")
+  countryCode       String?           @map("country_code")
+  capabilitiesVoice Boolean           @default(true) @map("capabilities_voice")
+  // BulkVS messaging is a separate provisioned capability; until it is, this
+  // stays false and the portal does not advertise messaging.
+  capabilitiesSms   Boolean           @default(false) @map("capabilities_sms")
+  // Which carrier trunk group terminates this DID (BulkVS portal concept).
+  carrierTrunkGroup String?           @map("carrier_trunk_group")
+  e911Enabled       Boolean           @default(false) @map("e911_enabled")
+  e911RecordId      String?           @map("e911_record_id")
+  e911RegisteredAt  DateTime?         @map("e911_registered_at")
+  stirShakenEnabled Boolean           @default(false) @map("stir_shaken_enabled")
+  // off | inbound | outbound | both
+  recordingPolicy   String            @default("off") @map("recording_policy")
+  inboundEnabled    Boolean           @default(true) @map("inbound_enabled")
+  outboundEnabled   Boolean           @default(true) @map("outbound_enabled")
+  active            Boolean           @default(true)
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  user    User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+  calls   SoftphoneCall[]
+  intents SoftphoneCallIntent[]
+
+  @@index([userId])
+  @@index([provider, active])
+  @@map("softphone_numbers")
+}
+
+// The durable call ledger. Composite uniqueness on (provider, providerCallId) is
+// the identity of a call; providerCallId is the FreeSWITCH Unique-ID of the A-leg,
+// which is the leg the caller is on.
+model SoftphoneCall {
+  id                  String                 @id @default(uuid())
+  provider            TelephonyProvider      @default(FREESWITCH)
+  providerCallId      String                 @map("provider_call_id")
+  // Bridge leg (B). Kept for cause/duration truth, never used as the call's id.
+  providerBridgeLegId String?                @map("provider_bridge_leg_id")
+  userId              String?                @map("user_id")
+  phoneNumberId       String?                @map("phone_number_id")
+  direction           SoftphoneCallDirection
+  status              SoftphoneCallStatus    @default(INITIATED)
+  // Monotonic rank of `status`; a write with a lower rank is ignored.
+  statusRank          Int                    @default(1) @map("status_rank")
+  fromE164            String                 @map("from_e164")
+  toE164              String                 @map("to_e164")
+  destinationE164     String?                @map("destination_e164")
+  selectedCallerId    String?                @map("selected_caller_id")
+  // The device that placed or answered. answeringDeviceId is set exactly once.
+  deviceId            String?                @map("device_id")
+  answeringDeviceId   String?                @map("answering_device_id")
+  // app:<deviceId> | voicemail | declined | blocked
+  handledBy           String?                @map("handled_by")
+  hangupCause         String?                @map("hangup_cause")
+  sipResponseCode     Int?                   @map("sip_response_code")
+  errorCode           String?                @map("error_code")
+  errorDetail         String?                @map("error_detail")
+  durationSeconds     Int?                   @map("duration_seconds")
+  // Our own billable figure, computed from our increment; reconciled separately.
+  billableSeconds     Int?                   @map("billable_seconds")
+  recordingPolicy     String?                @map("recording_policy")
+  startedAt           DateTime?              @map("started_at")
+  ringingAt           DateTime?              @map("ringing_at")
+  answeredAt          DateTime?              @map("answered_at")
+  endedAt             DateTime?              @map("ended_at")
+  rawPayload          Json?                  @map("raw_payload")
+  createdAt           DateTime               @default(now()) @map("created_at")
+  updatedAt           DateTime               @updatedAt @map("updated_at")
+
+  user        User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  phoneNumber SoftphoneNumber?     @relation(fields: [phoneNumberId], references: [id], onDelete: SetNull)
+  legs        SoftphoneCallLeg[]
+  recordings  SoftphoneRecording[]
+  voicemails  SoftphoneVoicemail[]
+
+  @@unique([provider, providerCallId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([phoneNumberId, createdAt(sort: Desc)])
+  @@index([status, updatedAt])
+  @@index([providerCallId])
+  @@map("softphone_calls")
+}
+
+// One row per SIP leg. A call's duration comes from the leg that answered; a
+// failed B-leg explains a failure but must never rewrite an answered call.
+model SoftphoneCallLeg {
+  id              String           @id @default(uuid())
+  callId          String           @map("call_id")
+  providerLegId   String           @map("provider_leg_id")
+  role            SoftphoneLegRole
+  deviceId        String?          @map("device_id")
+  status          String           @default("INITIATED")
+  hangupCause     String?          @map("hangup_cause")
+  sipResponseCode Int?             @map("sip_response_code")
+  startedAt       DateTime?        @map("started_at")
+  answeredAt      DateTime?        @map("answered_at")
+  endedAt         DateTime?        @map("ended_at")
+  durationSeconds Int?             @map("duration_seconds")
+  rawPayload      Json?            @map("raw_payload")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  call SoftphoneCall @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@unique([callId, providerLegId])
+  @@index([callId])
+  @@map("softphone_call_legs")
+}
+
+// Append-only ledger of everything the bridge reported. dedupeKey is the durable
+// idempotency boundary; `applied`/`ignoredReason` record what the state machine
+// did with a duplicate or a stale event, which is what makes reconciliation
+// possible after an outage.
+model SoftphoneCallEvent {
+  id             String            @id @default(uuid())
+  provider       TelephonyProvider @default(FREESWITCH)
+  eventType      String            @map("event_type")
+  providerCallId String?           @map("provider_call_id")
+  dedupeKey      String            @unique @map("dedupe_key")
+  occurredAt     DateTime?         @map("occurred_at")
+  receivedAt     DateTime          @default(now()) @map("received_at")
+  applied        Boolean           @default(false)
+  ignoredReason  String?           @map("ignored_reason")
+  payload        Json
+
+  @@index([providerCallId, receivedAt])
+  @@index([eventType, receivedAt(sort: Desc)])
+  @@map("softphone_call_events")
+}
+
+// A short-lived, single-use authorization for exactly one outbound call. Bound to
+// user + device + number + destination + caller ID. Consumed atomically, and
+// refuses a second concurrent attempt.
+model SoftphoneCallIntent {
+  id               String    @id @default(uuid())
+  userId           String    @map("user_id")
+  deviceId         String    @map("device_id")
+  phoneNumberId    String    @map("phone_number_id")
+  destinationE164  String    @map("destination_e164")
+  callerIdE164     String    @map("caller_id_e164")
+  // nanpa — the only destination class this platform authorizes today.
+  destinationClass String    @map("destination_class")
+  recordCall       Boolean   @default(false) @map("record_call")
+  expiresAt        DateTime  @map("expires_at")
+  consumedAt       DateTime? @map("consumed_at")
+  consumedByCallId String?   @map("consumed_by_call_id")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phoneNumber SoftphoneNumber @relation(fields: [phoneNumberId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, expiresAt])
+  @@index([expiresAt])
+  @@index([consumedByCallId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("softphone_call_intents")
+}
+
+// Provider-independent recording metadata. The storageKey is the R2 object; the
+// row is marked storedAt only after the upload's size and hash are verified.
+model SoftphoneRecording {
+  id                  String                   @id @default(uuid())
+  provider            TelephonyProvider        @default(FREESWITCH)
+  providerRecordingId String                   @map("provider_recording_id")
+  callId              String?                  @map("call_id")
+  userId              String?                  @map("user_id")
+  // call | voicemail
+  kind                String                   @default("call")
+  status              SoftphoneRecordingStatus @default(IN_PROGRESS)
+  channels            Int                      @default(2)
+  durationSeconds     Int?                     @map("duration_seconds")
+  contentType         String?                  @map("content_type")
+  sizeBytes           Int?                     @map("size_bytes")
+  storageKey          String?                  @map("storage_key")
+  sha256              String?
+  storedAt            DateTime?                @map("stored_at")
+  // Where the bridge left the file before upload; cleared only after storedAt.
+  spoolPath           String?                  @map("spool_path")
+  uploadAttempts      Int                      @default(0) @map("upload_attempts")
+  uploadError         String?                  @map("upload_error")
+  heardAt             DateTime?                @map("heard_at")
+  createdAt           DateTime                 @default(now()) @map("created_at")
+  updatedAt           DateTime                 @updatedAt @map("updated_at")
+
+  user      User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  call      SoftphoneCall?      @relation(fields: [callId], references: [id], onDelete: SetNull)
+  voicemail SoftphoneVoicemail?
+
+  @@unique([provider, providerRecordingId])
+  @@index([callId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([status, storedAt])
+  @@map("softphone_recordings")
+}
+
+model SoftphoneVoicemail {
+  id              String    @id @default(uuid())
+  userId          String    @map("user_id")
+  callId          String?   @map("call_id")
+  recordingId     String?   @unique @map("recording_id")
+  fromE164        String    @map("from_e164")
+  toE164          String    @map("to_e164")
+  durationSeconds Int       @default(0) @map("duration_seconds")
+  heardAt         DateTime? @map("heard_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  call      SoftphoneCall?      @relation(fields: [callId], references: [id], onDelete: SetNull)
+  recording SoftphoneRecording? @relation(fields: [recordingId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, heardAt])
+  @@map("softphone_voicemails")
+}
+
+// Internal CDR vs carrier CDR. `status` records the verdict so a dashboard can
+// count discrepancies without recomputing them.
+model SoftphoneCdrReconciliation {
+  id                      String            @id @default(uuid())
+  provider                TelephonyProvider @default(BULKVS)
+  providerCallId          String            @map("provider_call_id")
+  callId                  String?           @map("call_id")
+  internalBillableSeconds Int?              @map("internal_billable_seconds")
+  carrierDurationSeconds  Int?              @map("carrier_duration_seconds")
+  carrierAmount           Decimal?          @map("carrier_amount") @db.Decimal(12, 5)
+  carrierCurrency         String?           @map("carrier_currency")
+  deltaSeconds            Int?              @map("delta_seconds")
+  // MATCH | MISMATCH | CARRIER_MISSING | INTERNAL_MISSING
+  status                  String
+  carrierPayload          Json?             @map("carrier_payload")
+  observedAt              DateTime          @map("observed_at")
+  createdAt               DateTime          @default(now()) @map("created_at")
+
+  @@unique([provider, providerCallId])
+  @@index([status, observedAt(sort: Desc)])
+  @@map("softphone_cdr_reconciliations")
+}
+
+// A durable, outbound-only command queue between the API and the FreeSWITCH
+// bridge. It exists because the API must be able to end a call it can no longer
+// reach, and because a lost hangup command is a ghost call with a bill attached.
+// The bridge claims PENDING commands, executes them against ESL, and reports the
+// result, so a bridge restart resumes rather than forgets. Nothing is pushed into
+// FreeSWITCH that is not first written here.
+model SoftphoneBridgeCommand {
+  id             String    @id @default(uuid())
+  kind           String
+  // originate | hangup | hold | unhold | dtmf | transfer | flush_registration | probe
+  payload        Json
+  providerCallId String?   @map("provider_call_id")
+  // PENDING | CLAIMED | DONE | FAILED | EXPIRED
+  status         String    @default("PENDING")
+  attempts       Int       @default(0)
+  claimedAt      DateTime? @map("claimed_at")
+  completedAt    DateTime? @map("completed_at")
+  result         Json?
+  error          String?
+  expiresAt      DateTime  @map("expires_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, createdAt])
+  @@index([providerCallId])
+  @@index([expiresAt])
+  @@map("softphone_bridge_commands")
 }

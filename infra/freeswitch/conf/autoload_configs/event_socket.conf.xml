@@ -1,0 +1,29 @@
+<!--
+  Event Socket.
+
+  This is the most privileged interface on the box: `api` over ESL can originate calls,
+  read any channel variable and shut the process down. It is therefore:
+
+    * bound to loopback only — never to a public or private interface;
+    * password authenticated with a strong, independently generated secret
+      (`FREESWITCH_ESL_PASSWORD`), never FreeSWITCH's stock `ClueCon`;
+    * protected by an inbound ACL as well, so even a loopback misconfiguration is
+      bounded;
+    * reached only by the bridge process on this host.
+
+  The bridge never exposes it: the API talks to the bridge over HTTPS, and the bridge
+  validates every command against an allowlist. There is no `fs_cli` passthrough.
+
+  Note: the stock configuration leaves `listen-ip` unset, which defaults to `::` — all
+  interfaces. That is why it is set explicitly here.
+-->
+<configuration name="event_socket.conf" description="Event Socket">
+  <settings>
+    <param name="nat-map" value="false"/>
+    <param name="listen-ip" value="127.0.0.1"/>
+    <param name="listen-port" value="8021"/>
+    <!-- Supplied at start from FREESWITCH_ESL_PASSWORD. No default is committed. -->
+    <param name="password" value="$${esl_password}"/>
+    <param name="apply-inbound-acl" value="esl-loopback"/>
+  </settings>
+</configuration>

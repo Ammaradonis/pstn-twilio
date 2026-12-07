@@ -49,6 +49,13 @@ export function RequireAuth() {
   }
   // Voice app accounts only see the voice app; everyone else only the console.
   const inVoiceApp = location.pathname === '/voice' || location.pathname.startsWith('/voice/');
+  // The FreeSWITCH + BulkVS portal is a THIRD area. It is not derived from
+  // `experience`, so neither of the two redirects below may fire while it is open:
+  // a voice-app account and a console account can both be granted softphone access,
+  // and the server's SoftphoneAccessGuard is what decides whether they may use it.
+  const inSoftphone =
+    location.pathname === '/softphone' || location.pathname.startsWith('/softphone/');
+  if (inSoftphone) return <Outlet />;
   if (user?.experience === 'voice' && !inVoiceApp) {
     return <Navigate to="/voice" replace />;
   }

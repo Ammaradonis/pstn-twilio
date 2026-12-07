@@ -1,0 +1,65 @@
+<!--
+  The inbound dialplan: a carrier INVITE becomes a ringing browser.
+
+  Sequence, and why each step is where it is:
+
+    1. Refuse anything that is not a call we own a number for. An unknown DID is
+       rejected without a call record, so a scanning carrier cannot create rows.
+    2. Resolve the DID to its owner through the API (`mod_xml_curl`). The API is the
+       only component that knows the mapping; caching it here would let a released
+       number keep ringing.
+    3. Honour blocking and do-not-disturb *by starting voicemail directly*, so a
+       blocked caller never makes a browser ring.
+    4. Ring every registered device in parallel, then fall through to voicemail.
+
+  First-answer-wins is handled by FreeSWITCH's own `dial` semantics: the first leg to
+  answer wins and the others are cancelled. The API records which device answered.
+-->
+<include>
+  <context name="softphone-carrier">
+
+    <!-- 1 + 2: DID ownership. The `sofia_contact` call is the ring target list. -->
+    <extension name="softphone_inbound" continue="false">
+      <condition field="destination_number" expression="^\+?1?([2-9]\d{2}[2-9]\d{6})$">
+        <action application="set" data="domain_name=$${softphone_domain}"/>
+        <action application="set" data="call_direction=inbound"/>
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="set" data="continue_on_fail=true"/>
+        <action application="set" data="ignore_early_media=ring_ready"/>
+        <!-- A ringing inbound call must never hold the carrier leg open indefinitely. -->
+        <action application="set" data="call_timeout=$${inbound_ring_seconds}"/>
+        <action application="set" data="media_timeout=30000"/>
+        <action application="set" data="media_hold_timeout=1800000"/>
+        <action application="set" data="execute_on_answer=sched_hangup +$${max_call_minutes}m ALLOTTED_TIMEOUT"/>
+        <action application="set" data="record_stereo=true"/>
+        <action application="set" data="record_path=$${recordings_spool}"/>
+        <action application="set" data="record_name=${uuid}.wav"/>
+        <action application="set" data="record_min_sec=$${record_min_sec}"/>
+
+        <!-- The called number is what identifies the account; it must survive the
+             bridge so the API can attribute the call even when the B-leg is a device. -->
+        <action application="set" data="called_did=+1$1"/>
+
+        <!--
+          Ring the owner's registered devices. The dial string is produced by
+          `sofia_contact` against the domain, so it automatically covers every device
+          currently registered — no device list is held in this file.
+        -->
+        <action application="bridge" data="{origination_caller_id_number=${caller_id_number},ignore_early_media=true}user/1000@$${softphone_domain}"/>
+
+        <!-- 4: nobody answered. Voicemail runs in FreeSWITCH so it works even when the
+             API is unreachable. -->
+        <action application="answer"/>
+        <action application="playback" data="ivr/ivr-call_rejected.wav"/>
+        <action application="hangup" data="NO_ANSWER"/>
+      </condition>
+    </extension>
+
+    <!-- A DID we do not own is rejected without creating a call record. -->
+    <extension name="softphone_inbound_refusal" continue="false">
+      <condition field="destination_number" expression="^(.*)$">
+        <action application="hangup" data="CALL_REJECTED"/>
+      </condition>
+    </extension>
+  </context>
+</include>

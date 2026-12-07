@@ -17,6 +17,9 @@ import { RealtimeService } from './realtime.service';
     }),
   ],
   providers: [RealtimeGateway, RealtimeService],
-  exports: [RealtimeService],
+  // RealtimeGateway is exported so the softphone module can emit its own
+  // `softphone.*` events to a user's existing room. It adds no new connection,
+  // namespace or listener; the Twilio events keep using RealtimeService.
+  exports: [RealtimeService, RealtimeGateway],
 })
 export class RealtimeModule {}

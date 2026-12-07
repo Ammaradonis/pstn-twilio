@@ -1,0 +1,12 @@
+<configuration name="generated.conf" description="Rendered by Ansible. Contains secrets; mode 0640.">
+  <settings>
+    <param name="esl_password" value="{{ vault_esl_password }}"/>
+    <param name="xml_curl_secret" value="{{ vault_xml_curl_secret }}"/>
+    <param name="softphone_api_url" value="{{ softphone_api_url }}"/>
+    <param name="carrier_ip_1" value="{{ carrier_cidrs[0] | default('deny.invalid') }}"/>
+    <param name="carrier_ip_2" value="{{ carrier_cidrs[1] | default('deny.invalid') }}"/>
+    <param name="carrier_ip_3" value="{{ carrier_cidrs[2] | default('deny.invalid') }}"/>
+    <param name="carrier_ip_4" value="{{ carrier_cidrs[3] | default('deny.invalid') }}"/>
+    <param name="public_ip" value="{{ public_ip }}"/>
+  </settings>
+</configuration>

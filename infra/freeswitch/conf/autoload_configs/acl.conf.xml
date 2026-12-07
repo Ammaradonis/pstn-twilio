@@ -1,0 +1,83 @@
+<!--
+  ACLs.
+
+  FreeSWITCH evaluates ACL lists in document order with first-match-wins, so the most
+  specific entries come first.
+
+  Two rules that matter more than the rest:
+
+  * `trusted-carriers` is the ONLY reason the external profile may run with
+    `auth-calls=false`. It must list BulkVS's signalling sources and nothing else.
+    BulkVS's own documentation is internally inconsistent about those addresses (three
+    FAQ pages disagree), so this list is populated from the **portal's** current
+    inventory and must be re-verified before every production change. Do not trust a
+    copied list.
+
+  * `softphone-devices` exists so the internal profile can restrict SIP to expected
+    peers. It does NOT replace device authentication: a registered device is identified
+    by its credential, and this ACL only narrows where SIP may arrive from.
+-->
+<configuration name="acl.conf" description="Network ACLs">
+  <network-lists>
+
+    <!-- Private ranges. Used by `apply-candidate-acl` on the WebRTC profile so a
+         browser on the same LAN can still reach the media server. -->
+    <list name="rfc1918.auto" default="deny">
+      <node type="allow" cidr="10.0.0.0/8"/>
+      <node type="allow" cidr="172.16.0.0/12"/>
+      <node type="allow" cidr="192.168.0.0/16"/>
+      <node type="allow" cidr="127.0.0.0/8"/>
+    </list>
+
+    <!-- The public internet. Deliberately wide here and narrowed by the firewall:
+         this list gates ICE candidate acceptance, not signalling admission. -->
+    <list name="wan.auto" default="deny">
+      <node type="allow" cidr="0.0.0.0/0"/>
+    </list>
+
+    <!--
+      Carrier signalling sources.
+
+      The entries are variables so the deployment supplies them and no stale list is
+      committed to the repository:
+
+        $$(carrier_ip_1) .. $$(carrier_ip_4)
+
+      Unset variables expand to an unusable node, which makes the ACL deny everything —
+      failing closed, which is the correct default for an unauthenticated profile.
+    -->
+    <list name="trusted-carriers" default="deny">
+      <node type="allow" cidr="$${carrier_ip_1}"/>
+      <node type="allow" cidr="$${carrier_ip_2}"/>
+      <node type="allow" cidr="$${carrier_ip_3}"/>
+      <node type="allow" cidr="$${carrier_ip_4}"/>
+    </list>
+
+    <!--
+      Registered devices.
+
+      REMOVED: this list used to allow loopback with `default="allow"`. That combination
+      is a no-op — `default="allow"` admits everything that is not listed — so assigning
+      it to the internal profile would have looked like a control while doing nothing.
+      The internal profile therefore has no inbound ACL at all, and the control that
+      authenticates a browser is SIP digest against a short-lived per-device credential.
+      See sip_profiles/sofia.xml.
+    -->
+
+    <!--
+      The Event Socket.
+
+      This list MUST exist, because `event_socket.conf.xml` names it in
+      `apply-inbound-acl`. When the named list does not exist, FreeSWITCH treats the lookup
+      as a deny: the socket still binds and appears in `ss`, but every connection is dropped
+      immediately — so `fs_cli` reports only "Error Connecting", and the container
+      healthcheck fails forever with no clue as to why.
+
+      Default deny, single loopback node: the bridge connects from the same network
+      namespace, so loopback is all that is needed, and nothing else may ever reach it.
+    -->
+    <list name="esl-loopback" default="deny">
+      <node type="allow" cidr="127.0.0.1/32"/>
+    </list>
+  </network-lists>
+</configuration>

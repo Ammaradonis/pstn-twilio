@@ -132,7 +132,7 @@ export function IncomingCallPopup() {
         aria-modal="true"
         aria-labelledby="incoming-call-title"
         aria-describedby="incoming-call-caller"
-        className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-4 sm:items-center"
+        className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] pt-[calc(env(safe-area-inset-top)+1rem)] sm:items-center"
       >
         <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-2xl">
           <span className="mx-auto flex h-14 w-14 animate-pulse items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
@@ -192,7 +192,7 @@ export function IncomingCallPopup() {
     return (
       <>
         <div aria-hidden="true" className="h-20" />
-        <div className="fixed inset-x-0 bottom-0 z-40 p-3">
+        <div className="fixed inset-x-0 bottom-0 z-40 p-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]">
           <div
             role="status"
             className="mx-auto flex max-w-md items-center gap-3 rounded-2xl bg-slate-900 px-4 py-3 text-white shadow-2xl"

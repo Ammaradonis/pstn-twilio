@@ -5,3 +5,10 @@ export * from './events/index';
 export * from './phone';
 export * from './us-states';
 export * from './sms-campaign';
+// The independent FreeSWITCH + BulkVS platform. Additive: no symbol exported here
+// shadows or replaces a Twilio one, and nothing in `./dto` imports it.
+export * from './softphone/index';
+// The destination policy lives here, not in the API, because the browser shows the
+// verdict inline and the server enforces it. One implementation means they cannot
+// disagree — a second copy in the web app would be a drift bug waiting to happen.
+export * from './softphone/dial-policy';

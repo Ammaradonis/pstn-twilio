@@ -60,7 +60,9 @@ export function NumberSwitcher() {
       <select
         value={value}
         onChange={handleChange}
-        className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs focus:border-slate-500 focus:outline-none"
+        // pr-8 keeps the number clear of the dropdown arrow, which the forms
+        // plugin draws as a background image in the right padding.
+        className="rounded border border-slate-300 bg-white py-1 pl-2 pr-8 font-mono text-xs focus:border-slate-500 focus:outline-none"
       >
         <option value="">Select…</option>
         {items.map((n) => (

@@ -1,0 +1,141 @@
+# Compose stack for local development and integration testing.
+#
+# NOT a production deployment. Production runs FreeSWITCH and Coturn as systemd services
+# provisioned by Ansible on a Hetzner server (see infra/hetzner/). This file exists so the
+# whole media path can be exercised before any money is spent.
+#
+# Quick start:
+#   cd infra/compose
+#   cp .env.example .env         # then fill in the values
+#   ./gen-dev-certs.sh           # local-only, self-signed, NOT trusted by browsers
+#   docker compose up -d
+#   docker compose logs -f freeswitch
+#
+# What it gives you:
+#   * FreeSWITCH on wss://localhost:7443 with a self-signed certificate
+#   * Coturn on 3478/udp, 3478/tcp, 5349/tcp
+#   * the bridge (fs-agent) talking to a locally running API
+#
+# Why the LAN/loopback caveat matters: `ext-sip-ip`/`ext-rtp-ip` are set to the value of
+# SOFTPHONE_PUBLIC_IP. For a single-machine dev loop that is 127.0.0.1, which works for a
+# browser on the same host but NOT from a phone on the LAN — a phone would be told to send
+# RTP to its own loopback. For LAN testing, set SOFTPHONE_PUBLIC_IP to the host's LAN
+# address and add it to the certificate's SANs.
+
+name: pstn-softphone-dev
+
+services:
+  freeswitch:
+    build:
+      context: ../freeswitch
+      args:
+        FREESWITCH_VERSION: v1.11.4
+    image: pstn-softphone/freeswitch:1.11.4
+    container_name: softphone-freeswitch
+    restart: unless-stopped
+    # host networking: SIP and RTP carry addresses inside the payload, so NAT between a
+    # bridge network and the host would require advertised-address games that hide real
+    # bugs. For local development the host namespace is the honest choice.
+    network_mode: host
+    environment:
+      SOFTPHONE_PUBLIC_IP: ${SOFTPHONE_PUBLIC_IP:?set SOFTPHONE_PUBLIC_IP}
+      FREESWITCH_ESL_PASSWORD: ${FREESWITCH_ESL_PASSWORD:?set FREESWITCH_ESL_PASSWORD}
+      FREESWITCH_XML_CURL_SECRET: ${FREESWITCH_XML_CURL_SECRET:?set FREESWITCH_XML_CURL_SECRET}
+      SOFTPHONE_API_URL: ${SOFTPHONE_API_URL:-http://127.0.0.1:3000}
+      # Left unset on purpose: an empty carrier ACL makes the external profile deny
+      # everything, which is the correct local default. Set these only when testing
+      # against a real trunk.
+      CARRIER_IP_1: ${CARRIER_IP_1:-}
+      CARRIER_IP_2: ${CARRIER_IP_2:-}
+      CARRIER_IP_3: ${CARRIER_IP_3:-}
+      CARRIER_IP_4: ${CARRIER_IP_4:-}
+    volumes:
+      # Mounted READ-WRITE on purpose: the entrypoint must write `vars_generated.xml`
+      # beside the configuration, because `$${...}` are preprocessor variables and have to
+      # be set before the tree is parsed. That is the one file written into this directory;
+      # everything else is treated as read-only by convention and by review.
+      - ../freeswitch/conf:/etc/freeswitch
+      - ./certs:/etc/freeswitch/tls:ro
+      - freeswitch-db:/var/lib/freeswitch/db
+      - freeswitch-log:/var/lib/freeswitch/log
+      # The recording spool is a named volume, not a bind mount, so a container restart
+      # cannot lose an un-uploaded recording.
+      - freeswitch-spool:/var/lib/freeswitch/spool
+    healthcheck:
+      test: ['CMD', '/usr/local/bin/freeswitch-healthcheck']
+      interval: 30s
+      timeout: 6s
+      start_period: 90s
+      retries: 3
+    # FreeSWITCH asks the kernel for real-time scheduling (SCHED_FIFO) for its media
+    # threads. Without these capabilities it logs
+    #   ERROR: Failed to set SCHED_FIFO scheduler (Operation not permitted)
+    # and falls back to normal scheduling, which is *not* fatal but does mean RTP thread
+    # wake-up jitter rises under load — the exact thing that shows up as choppy audio on a
+    # busy host rather than as a failed call. SYS_NICE grants the scheduler change; IPC_LOCK
+    # plus an unlimited memlock lets it pin media memory.
+    cap_add:
+      - SYS_NICE
+      - IPC_LOCK
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+      rtprio:
+        soft: 95
+        hard: 95
+      memlock:
+        soft: -1
+        hard: -1
+
+  coturn:
+    image: coturn/coturn:4.6.3-alpine
+    container_name: softphone-coturn
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -c
+      - /etc/coturn/turnserver.conf
+    volumes:
+      - ./coturn.generated.conf:/etc/coturn/turnserver.conf:ro
+      - ./certs:/etc/coturn/tls:ro
+      - coturn-log:/var/log/coturn
+    # A relay that cannot reach its own ports is worse than no relay, so the container
+    # refuses to start until the generated config exists (see gen-dev-config.sh).
+
+  fs-agent:
+    build:
+      context: ../../apps/fs-agent
+      dockerfile: Dockerfile
+    image: pstn-softphone/fs-agent:dev
+    container_name: softphone-fs-agent
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      freeswitch:
+        condition: service_healthy
+    environment:
+      # On the host network the ESL is reached on loopback, which is the only address it
+      # binds.
+      FREESWITCH_ESL_HOST: 127.0.0.1
+      FREESWITCH_ESL_PORT: '8021'
+      FREESWITCH_ESL_PASSWORD: ${FREESWITCH_ESL_PASSWORD:?set FREESWITCH_ESL_PASSWORD}
+      SOFTPHONE_API_URL: ${SOFTPHONE_API_URL:-http://127.0.0.1:3000}
+      SOFTPHONE_BRIDGE_SECRET: ${SOFTPHONE_BRIDGE_SECRET:?set SOFTPHONE_BRIDGE_SECRET}
+      SOFTPHONE_SPOOL_DIR: /spool/recordings
+      SOFTPHONE_GATEWAY_NAME: bulkvs
+      SOFTPHONE_SIP_PROFILE: internal
+      # R2 is optional locally: without it, recordings stay in the spool and the agent
+      # says so on every sweep instead of pretending to upload them.
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+      R2_RECORDINGS_BUCKET: ${R2_RECORDINGS_BUCKET:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+    volumes:
+      - freeswitch-spool:/spool
+
+volumes:
+  freeswitch-db:
+  freeswitch-log:
+  freeswitch-spool:
+  coturn-log:

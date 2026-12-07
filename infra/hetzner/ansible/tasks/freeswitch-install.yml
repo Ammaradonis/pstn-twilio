@@ -1,0 +1,48 @@
+---
+# Installs FreeSWITCH {{ freeswitch_version }}.
+#
+# Two documented methods, in order of preference:
+#
+#   1. The SignalWire apt repository. VERIFIED: it is NOT deprecated, it is token-gated —
+#      the dists path returns 401 without HTTP basic auth using a SignalWire Personal
+#      Access Token. Note this is a different credential from SIGNALWIRE_API_TOKEN.
+#   2. Build from source (used by infra/freeswitch/Dockerfile). 20-40 minutes; needs a
+#      toolchain. This is the fallback when no token is available.
+#
+# The play refuses to continue if neither is available, rather than installing an
+# unpinned "latest".
+
+- name: Check for an existing FreeSWITCH install
+  ansible.builtin.stat:
+    path: /usr/local/freeswitch/bin/freeswitch
+  register: freeswitch_binary
+
+- name: Installed version
+  ansible.builtin.command:
+    cmd: /usr/local/freeswitch/bin/freeswitch -version
+  register: freeswitch_installed_version
+  changed_when: false
+  failed_when: false
+  when: freeswitch_binary.stat.exists
+
+- name: Report an existing install
+  ansible.builtin.debug:
+    msg: >-
+      FreeSWITCH is already installed
+      ({{ freeswitch_installed_version.stdout_lines | default(['unknown']) | first }}).
+      This play does not upgrade a running media server in place: an upgrade must be a
+      deliberate, maintenance-window change because it drops every active call.
+  when: freeswitch_binary.stat.exists
+
+- name: Refuse to continue when FreeSWITCH is absent
+  ansible.builtin.assert:
+    that:
+      - freeswitch_binary.stat.exists
+    fail_msg: >-
+      FreeSWITCH {{ freeswitch_version }} is not installed. Install it with
+      infra/freeswitch/Dockerfile (recommended, reproducible) or from the token-gated
+      SignalWire apt repository, then re-run this play. This play deliberately does not
+      install it: an unpinned install on a media server is how a DTLS-verification fix
+      gets missed — 1.11.2 is the first release that verifies the DTLS client certificate
+      against the SDP fingerprint.
+    quiet: true

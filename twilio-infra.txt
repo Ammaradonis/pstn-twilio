@@ -1,0 +1,1735 @@
+================================================================================
+ TWILIO SOFTPHONE INFRASTRUCTURE
+ twilio-infra.txt - canonical plain-text reference for the current system
+================================================================================
+
+ Repository : C:\Users\FingerWeg\CascadeProjects\pstn-twilio
+ Branch     : main @ e17a381 (2026-12-05)
+ Written    : 2026-12-06
+ Scope      : the browser softphone end to end - Twilio account wiring, the
+              NestJS API, both React front ends, calls, voicemail, recordings,
+              notifications, and the deployment that runs it.
+
+ HOW TO READ THIS
+   * Each claim is backed by a source path in [brackets]. The code is the
+     authority; where an older prose doc disagrees, section 20 lists the clash.
+   * Secret VALUES never appear here. Environment variable NAMES are listed;
+     values are not.
+   * Identifiers are quoted exactly as they appear in code (Redis key patterns,
+     TwiML attributes, Socket.IO event names, HTTP routes) so they can be
+     grepped.
+
+ CONTENTS
+    1. What the system is
+    2. Deployment topology and hosts
+    3. Twilio account inventory and webhook wiring
+    4. Identity, access tokens, Device options
+    5. Voice edge selection
+    6. Browser device runtime: registration, recovery, audio
+    7. Outbound call path (browser -> PSTN)
+    8. Inbound call path (PSTN -> browser)
+    9. Call state, status callbacks, idempotency
+   10. Voicemail
+   11. Recordings: browser, Twilio, R2 archiver
+   12. Realtime channel (Socket.IO)
+   13. Web Push and the service worker
+   14. Data model (voice tables)
+   15. HTTP and webhook surface
+   16. Security controls
+   17. Configuration matrix
+   18. Operations runbook
+   19. Failure modes and error-code reference
+   20. Documented-vs-implemented divergences and known debt
+   21. Limits, quotas and cost shape
+   22. Glossary
+
+
+================================================================================
+ 1. WHAT THE SYSTEM IS
+================================================================================
+
+A single-owner softphone. Twilio owns the PSTN side: it rents the phone numbers,
+terminates inbound calls, originates outbound legs, records, and speaks TwiML.
+Our API owns the business side: who owns which number, which calls exist, call
+history, recordings, voicemail, and the realtime fan-out. The browser owns the
+audio: it registers a Twilio Voice SDK Device, and every call's media goes
+browser <-> Twilio edge directly, never through our servers.
+
+Two front ends share one device runtime:
+
+  A. The CONSOLE (apps/web, routes outside /voice)
+     Operator UI: numbers, messages, call log, per-number Dial and Answer pages,
+     recordings, settings, diagnostics. Numbers provisioned and imported the
+     classic way. Inbound calls ring one browser identity and are answered by
+     hand; if nobody answers, the call is rejected (no voicemail).
+
+  B. The VOICE APP (apps/web/src/voice, routes under /voice/*)
+     A phone-shaped PWA for accounts whose User.experience === 'voice'. One
+     screen per job: Calls, Messages, Voicemail, Contacts, Settings. Inbound
+     calls ring every signed-in device plus up to six verified linked phones,
+     support screening, do-not-disturb, blocking and voicemail; notifications
+     arrive through Web Push when the app is closed. Loaded lazily and never
+     shipped to console users [apps/web/src/app.tsx:26].
+
+               +---------------------------+
+               |  Browser (console or PWA) |
+               |  React + @twilio/voice-sdk|
+               |  socket.io-client         |
+               +------------+--------------+
+                            |  HTTPS  /api/*        (bearer JWT)
+                            |  WSS    /socket.io    (JWT in handshake)
+                            |  media  Opus/PCMU over DTLS-SRTP
+                            v
+          +----------------------------------------+
+          |  Twilio Voice edge (ashburn/frankfurt..)|
+          +----------------+-----------------------+
+                           | Twilio backbone
+                           v
+   +----------------+   +--------------------------+   +------------------+
+   | NestJS API     |<--| Twilio webhooks          |   | PSTN callee /    |
+   | (Fly.io)       |-->| /webhooks/twilio/voice*  |-->| caller           |
+   +--+------+------+   +--------------------------+   +------------------+
+      |      |
+      |      +--> Upstash Redis  (dedupe, legs, DND-adjacent flags, locks)
+      +---------> Supabase Postgres, schema "pstn" (all durable state)
+      +---------> Cloudflare R2 (recording objects)
+
+
+================================================================================
+ 2. DEPLOYMENT TOPOLOGY AND HOSTS
+================================================================================
+
+ Domain          bestsoftphone.site, registered at Namecheap, DNS at Cloudflare.
+ Web             Cloudflare Pages project "pstn-twilio-web"
+                 -> pstn-twilio-web.pages.dev
+                 Served at bestsoftphone.site, app.bestsoftphone.site,
+                 www.bestsoftphone.site. Static SPA, no server.
+                 Build: pnpm -F @pstn-twilio/shared build && pnpm -F @pstn-twilio/web build
+                 Output: apps/web/dist
+                 public/_headers carries the CSP. Its connect-src and media-src
+                 must list the API host, the WebSocket host and Twilio's hosts
+                 (*.twilio.com, media.twiliocdn.com). A new API or WS origin
+                 means editing that file - otherwise voice and realtime fail
+                 silently in production only.
+                 public/_redirects is the SPA fallback for deep links.
+                 [deploy/cloudflare-pages/README.md]
+
+ API             Fly.io app "pstn-twilio-api", primary region iad (Ashburn).
+                 shared-cpu-1x, 512 MB (256 MB caused OOM restarts),
+                 min_machines_running 1, auto_stop_machines false,
+                 force_https, internal_port 3000,
+                 health check GET /api/health every 30s (grace 10s, timeout 5s),
+                 release_command: prisma migrate deploy,
+                 rolling deploys, SIGTERM + 10s kill timeout.
+                 Custom host api.bestsoftphone.site (Fly-issued certificate).
+                 Docker image: deploy/api.Dockerfile
+                   node:22-bookworm-slim, pnpm 11 via corepack, multi-stage,
+                   pruned prod deps, prisma client regenerated in the pruned
+                   tree, CMD runs "prisma migrate deploy && node dist/main.js".
+                 [deploy/fly.toml, deploy/api.Dockerfile]
+
+ Alternative API target: deploy/render.yaml is a Render blueprint using the
+ same Dockerfile (plan starter, healthCheckPath /api/health, autoDeploy). Its
+ own header calls it a backup for when Fly is unavailable. Nothing in CI
+ deploys it, so treat it as a documented escape hatch, not a second live host.
+
+ Database        Supabase Postgres, project pooler host, SESSION mode on port
+                 5432, schema "pstn", us-east-1. Port 6543 (transaction mode)
+                 breaks Prisma prepared statements - do not use it.
+                 DATABASE_URL and DIRECT_DATABASE_URL are both set to the
+                 pooler with connection_limit=5.
+                 Neon remains documented as a fallback only; the Neon branch is
+                 archived and refuses new connections.
+                 [deploy/.env.production.example:14-20]
+
+ Cache / state   Upstash Redis over TLS (rediss://). Used for webhook dedupe
+                 keys, ringing-leg sets, redial flags, the caller-ID cache, the
+                 recording-archiver lock, and voice-app voicemail-notified flags.
+                 Redis is treated as an accelerator everywhere: every code path
+                 degrades to Postgres or to "just do the work" when it is down.
+
+ Object storage  Cloudflare R2 bucket (R2_RECORDINGS_BUCKET=call-recordings),
+                 S3 API at https://<account>.r2.cloudflarestorage.com, signed
+                 with aws4fetch. Disabled (recordings stay at Twilio) until
+                 R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and the bucket are set.
+                 [apps/api/src/recordings/recording-storage.service.ts:118-131]
+
+ Push            Web Push with VAPID keys (VAPID_PUBLIC_KEY / PRIVATE / SUBJECT).
+                 Public key is shipped to the client in the bootstrap payload.
+                 [apps/api/src/voice-app/voice-push.service.ts:47-73]
+
+ CI              .github/workflows/ci.yml
+                 Job "ci": install -> shared build -> prisma format -> prisma
+                 generate -> typecheck -> lint -> test -> build (Node from
+                 .nvmrc, pnpm from packageManager).
+                 Job "api-changes": diffs the push against everything the API
+                 image is built from.
+                 Job "deploy-api": flyctl deploy . -c deploy/fly.toml
+                 --dockerfile deploy/api.Dockerfile --remote-only, gated on
+                 ci + api-changes. workflow_dispatch always deploys.
+                 CodeQL runs separately (.github/workflows/codeql.yml).
+
+ Runtime versions Node 22.x (.nvmrc), pnpm 11 (packageManager).
+
+ CORS            Pinned in code to an allow-list: CORS_ORIGINS, WEB_APP_URL,
+                 http://localhost:5173, http://127.0.0.1:5173,
+                 https://bestsoftphone.site, https://app.bestsoftphone.site,
+                 https://www.bestsoftphone.site,
+                 https://pstn-twilio-web.pages.dev
+                 [apps/api/src/main.ts:19-33]
+
+ Route layout    Every controller is mounted under /api, EXCEPT
+                 /webhooks/(.*), which bypasses the global prefix so the URLs
+                 configured in Twilio match byte for byte.
+                 [apps/api/src/main.ts:67-69]
+
+ Payload limits  JSON body limit raised to 5 MB for Vapi end-of-call reports;
+                 browser recording uploads are capped at 64 MB in the handler.
+
+
+================================================================================
+ 3. TWILIO ACCOUNT INVENTORY AND WEBHOOK WIRING
+================================================================================
+
+ One Twilio account. Four credential values, two of them different classes:
+
+   TWILIO_ACCOUNT_SID     the account
+   TWILIO_AUTH_TOKEN      classic auth; used for webhook signature validation
+                          and for the REST client that manages numbers/calls
+   TWILIO_API_KEY_SID     signs Voice Access Tokens; also used as a REST agent
+   TWILIO_API_KEY_SECRET
+   TWILIO_TWIML_APP_SID   the TwiML application that answers Device.connect()
+
+ The API key path is validated at boot separately from the Auth Token path,
+ because Access Tokens are signed with the key, not the token. A bad key or a
+ drifted TwiML App URL is caught at startup and reported by /api/health/twilio
+ instead of surfacing as error 20101 in the browser.
+ [apps/api/src/twilio/twilio.service.ts:187-224]
+
+ 3.1 THE TWIML APPLICATION (outbound calls only)
+
+ Device.connect() makes Twilio POST to this application's Voice URL. It is the
+ entry point for every browser-originated call:
+
+   Voice URL           {TWILIO_WEBHOOK_BASE_URL}/webhooks/twilio/voice/outbound
+   Voice method        POST
+   Fallback URL        .../webhooks/twilio/voice/fallback
+   Fallback method     POST
+   Status callback     .../webhooks/twilio/voice/status
+   Status method       POST
+
+ Rewritten by TwilioService.configureTwimlApplication() and by
+ apps/api/scripts/twilio-sync.ts (configure / verify modes). Health checks
+ compare the live Voice URL against the expected one and report drift.
+ [apps/api/src/twilio/twilio.service.ts:111-134]
+
+ 3.2 PHONE NUMBERS
+
+ Each number is a Twilio IncomingPhoneNumber mirrored in the PhoneNumber table.
+ The DB row carries the SID, E.164, capabilities, per-number recording tags and
+ the webhook URLs last written. The DB is the inventory; Twilio is the truth.
+ `twilio-sync list` shows both side by side and flags NOT_IN_DB / IN_DB_NOT_IN_TWILIO.
+
+ Expected per-number wiring for a browser-answered line:
+
+   Voice URL           {base}/webhooks/twilio/voice/inbound      POST
+   Voice fallback      {base}/webhooks/twilio/voice/reject       POST
+   Status callback     {base}/webhooks/twilio/voice/status       POST
+   Voice application   EMPTY  (a non-empty voiceApplicationSid overrides the
+                              Voice URL; inbound-policy.ts clears it)
+   SMS URL             {base}/webhooks/twilio/messaging/inbound  POST
+   SMS fallback        {base}/webhooks/twilio/messaging/inbound  POST
+
+ Lines evidenced in the tree (verify before quoting them to anyone):
+
+   +16672206726   AI caller line ("667"). Inbound calls ring the browser and
+                  then, depending on the line's mode, hand off to the Vapi
+                  agent; inbound TEXTS are dropped.
+                  [AI_CALLER_NUMBER, apps/api/src/webhooks/inbound-block.ts]
+   +18776524532   AI demo line ("877"). No inbound calls, no inbound texts.
+                  [AI_DEMO_NUMBER, apps/api/src/webhooks/inbound-block.ts]
+   +447458904436  UK softphone line, number id c0af701e-a77c-4e14-baa6-96ef2ebf9934,
+                  voice + SMS, no MMS. [docs/UK_SOFTPHONE.md]
+   US owner lines imported with `twilio-sync import --owner=<USER_ID>`.
+   Recording files at the repo root also reference +442045726501 and
+   +447470463635; treat those as historical until `twilio-sync list` says
+   otherwise.
+
+ Capability flags are read from Twilio (voice/SMS/MMS) and stored per number.
+ Caller ID for an outbound call is always the selected number's own E.164.
+
+ 3.3 THE SCRIPTS THAT OWN TWILIO CONFIG
+
+ apps/api/scripts/twilio-sync.ts   the operational sync tool
+   pnpm --filter @pstn-twilio/api exec tsx --env-file=../../.env scripts/twilio-sync.ts
+     list              read-only: Twilio numbers vs DB rows
+     import --owner=   pull Twilio numbers into the DB (idempotent)
+     configure         rewrite TwiML App + every active number's webhooks
+     verify            diff Twilio against the DB and the expected URLs,
+                       exit code 1 on any mismatch
+     all               import + configure + verify
+   Supports --dry-run. Never changes SMS/voice behaviour beyond the URLs.
+
+ apps/api/scripts/inbound-policy.ts   the "manual answer only" policy enforcer
+   Audit by default; --apply rewrites every active owned voice-capable number:
+     voiceUrl = .../voice/inbound, voiceMethod = POST,
+     voiceApplicationSid = '' (cleared),
+     voiceFallbackUrl = .../voice/reject,
+     statusCallback = .../voice/status,
+     and resets tags.recordInboundCalls = false.
+   It refuses to run partially: every voice-capable number on the account must
+   have an owned active DB row, and any number with a SIP trunk aborts the run.
+   Before applying it probes six production endpoints with a correctly signed
+   empty POST and requires each to answer
+   <Response><Reject reason="busy"/></Response>, so a half-deployed API can't be
+   left holding live routing.
+
+ apps/api/scripts/import-uk-softphone.ts   audits (or with --apply imports) the
+   newest UK number, checks ownership and UK dialing permission.
+ apps/api/scripts/create-voice-user.ts     creates/toggles a voice-experience user.
+ apps/api/scripts/recon-voice-accounts.ts  reconciles voice users with numbers.
+ apps/api/scripts/vapi-sync.ts             creates/updates the Vapi assistant.
+
+ 3.4 INBOUND BLOCK LIST IN CODE
+
+ Not a Twilio feature here - the API drops these before any ring:
+
+   INBOUND_CALL_BLOCKED_NUMBERS = { +18776524532 }
+   INBOUND_TEXT_BLOCKED_NUMBERS = { +18776524532, +16672206726 }
+
+ A blocked call is answered with <Reject reason="busy"/>, is not logged as a
+ call, and never reaches the browser. A blocked text is dropped without being
+ stored or shown - but Twilio still bills the message that arrived, so this
+ keeps traffic out of the app, not off the bill.
+ [apps/api/src/webhooks/inbound-block.ts]
+
+
+================================================================================
+ 4. IDENTITY, ACCESS TOKENS, DEVICE OPTIONS
+================================================================================
+
+ 4.1 ONE IDENTITY PER USER
+
+ The browser identity is derived from the user id:
+
+     voiceIdentity(userId) = "user_" + userId with every non-alphanumeric removed
+     [apps/api/src/twilio/twilio.service.ts:91-93]
+
+ Consequence: a user registers ONE Device and every one of their numbers rings
+ it. The number that was dialed travels as the TwiML <Client> parameter
+ "calledNumber", not as a separate identity. (Older docs describe a per-number
+ identity "user_<id>_number_<id>"; that is no longer the code - see section 20.)
+
+ The identity row is upserted into VoiceIdentity for forensics only. It is
+ written fire-and-forget so it never delays a token response.
+
+ 4.2 VOICE ACCESS TOKEN
+
+ Created with the API key SID/secret (never the Auth Token):
+
+   identity   the user identity above
+   ttl        3600 s
+   nbf        now - 300 s   (clock skew tolerance for client devices)
+   grant      VoiceGrant{ incomingAllow: true,
+                          outgoingApplicationSid: TWILIO_TWIML_APP_SID }
+
+ Response: { token, identity, expiresAt } where expiresAt is decoded from the
+ JWT's own exp claim. The JWT is signed BEFORE any database work; the identity
+ upsert and the audit write run beside the response, not in front of it.
+ [apps/api/src/voice/voice.service.ts:374-400, 95-125]
+
+ Route: POST /api/voice/token  (JwtAuthGuard, throttled 20/min)
+        body: { numberId? }  - numberId, when present, is ownership-checked.
+
+ The browser refreshes proactively: tokenRefreshMs is 60 s, and the client also
+ watches expiresAt (TOKEN_REFRESH_WINDOW_MS = 2 min). A token rejection
+ (20101/20104/31202/31204/31205) forces a fresh token before recovery.
+
+ 4.3 DEVICE OPTIONS SERVED BY THE API
+
+ GET /api/voice/device-config?tz=<IANA zone>  (authenticated)
+
+   {
+     codecPreferences: ['opus', 'pcmu'],   // FEC + jitter tolerance first
+     edge: <ordered edge list for the zone>,
+     dscp: true,                            // audio DSCP marking
+     logLevel: 3,                           // warn
+     closeProtection: true,                 // warn before closing during a call
+     enableImprovedSignalingErrorPrecision: true,
+     tokenRefreshMs: 60000,
+     maxCallSignalingTimeoutMs: 30000
+   }
+   [apps/api/src/voice/voice.service.ts:137-151]
+
+ The client sanitizes this before use: codecs are limited to opus|pcmu, edge
+ must be a string or a non-empty string array, tokenRefreshMs must be an
+ integer >= 1000. Unknown fields are dropped.
+ [apps/web/src/hooks/use-voice-device.tsx:507-537]
+
+ 4.4 WHY CODECS AND DSCP MATTER HERE
+
+ opus first: on lossy mobile networks its FEC and jitter buffer keep speech
+ intelligible where PCMU leaves gaps; PCMU remains as the fallback. dscp marks
+ the audio stream for routers that honour it. Both are cheap; neither is a
+ substitute for the nearest edge.
+
+ 4.5 RECORDING PREFERENCE PER NUMBER
+
+ GET|PUT /api/voice/numbers/:numberId/recording-preference
+
+ The flag lives in PhoneNumber.tags under RECORD_INBOUND_TAG =
+ 'recordInboundInBrowser'. Semantics: the number is recorded in the browser
+ unless the tag is exactly false. Twilio only records inbound audio when the
+ browser cannot. This replaces the older 'recordInboundCalls' tag, which meant
+ "Twilio records" and is now inert.
+ [apps/api/src/recordings/inbound-recording.ts]
+
+
+================================================================================
+ 5. VOICE EDGE SELECTION
+================================================================================
+
+ The edge is where the browser's audio enters Twilio. Everything past it rides
+ Twilio's backbone, so a caller in Vienna calling Texas should be
+ Vienna -> Frankfurt -> Twilio -> Texas. Pinned to Ashburn, the same call
+ crosses the Atlantic twice over the public internet; the user hears lag and
+ clipped words.
+
+ edgesForTimeZone(tz) maps the IANA area in front of the slash:
+
+   Europe | Africa | Atlantic | Indian | (unknown/blank)  -> frankfurt, dublin, ashburn
+   America/<South American city>                            -> sao-paulo, ashburn
+   America (everything else)                                -> ashburn, umatilla, frankfurt
+   Asia                                                     -> singapore, tokyo
+   Australia | Pacific                                      -> sydney, singapore
+
+ America/ covers two continents, so 31 listed cities (bogota, lima, santiago,
+ sao_paulo, montevideo, ...) resolve to South America explicitly.
+ Unknown, blank, over-64-chars or malformed zones get the European order, which
+ is Twilio's middle and the least-bad default.
+ [apps/api/src/voice/voice-edge.ts -> voice-edges.ts:26-117]
+
+ Fallbacks deliberately stay in the same region: a fallback across an ocean
+ costs more than it saves.
+
+ The CLIENT picks exactly one edge per Device. Given an array, the SDK would
+ step down it on every failed reconnect and then stay wherever it landed -
+ possibly a far edge for the rest of the session. So the client indexes the
+ list with runtime.edgeOffset, and only advances that offset when a Device
+ genuinely failed to register on its edge:
+
+   edgeOffset = (previous Device did NOT register && page was visible+online)
+                ? edgeOffset + 1
+                : 0
+ [apps/web/src/hooks/use-voice-device.tsx:861-876, 1438-1446]
+
+
+================================================================================
+ 6. BROWSER DEVICE RUNTIME: REGISTRATION, RECOVERY, AUDIO
+================================================================================
+
+ All of this lives in ONE module, a module-level store with subscribers
+ (useSyncExternalStore), so every page and every component sees the same Device:
+
+   apps/web/src/hooks/use-voice-device.tsx   (~2000 lines)
+
+ 6.1 INITIALISATION
+
+   init()  ->  parallel:
+                 api.voice.token()            (POST /api/voice/token)
+                 import('@twilio/voice-sdk')  (cached module promise)
+                 api.voice.deviceConfig()     (GET /api/voice/device-config)
+             ->  new Device(token, sanitizedOptions)
+             ->  attachDeviceListeners(device)
+             ->  scheduleTokenRefresh(expiresAt)
+             ->  register()
+
+ Audio is configured on the Device before the first call:
+   device.audio.setAudioConstraints(...)   echoCancellation, noiseSuppression,
+                                           autoGainControl (computed per input)
+   device.audio.addProcessor(sendLimiter)  /audio/send-limiter.js worklet keeps
+                                           the mic under -3 dBFS
+   device.audio.incoming(false)            the voice app plays its own ringtone
+ [apps/web/src/hooks/use-voice-device.tsx:1402-1492]
+
+ 6.2 REGISTRATION SIGNALS
+
+ Registration is driven by the Device's real events, not by guesswork:
+
+   'registering'   the state is surfaced to the UI
+   'registered'    markDeviceRegistered(); the device is usable
+   'unregistered'  scheduleReconnect()
+   'destroyed'     a replacement Device is created
+   'tokenWillExpire'  refresh the token early
+
+ Registering itself goes through registerCurrentDevice(); registration is never
+ assumed from a timeout. The SDK's 'reconnecting' / 'reconnected' belong to
+ Call, not Device, and are listened for on the connection, not the device.
+ Getting this backwards was a past source of phantom "reconnecting" states.
+
+ Token refresh is belt and braces: scheduleTokenRefresh() fires at
+ expiry - 60 s (clamped to 5 s .. 50 min), the Device's own 'tokenWillExpire'
+ fires too, and a rejection forces an immediate re-fetch
+ (TOKEN_REFRESH_WINDOW_MS = 2 min).
+
+ 6.3 RECOVERY TIMERS
+
+   IDLE_RECOVERY_WINDOW_MS      8 s    an idle, never-registered Device is
+                                       replaced this fast
+   MAX_RECOVERY_WINDOW_MS      30 s    hard stop for the retry loop; the UI
+                                       then shows a manual "Reconnect voice"
+   RESUME_RECOVERY_GRACE_MS     4 s    grace after tab/network resume before
+                                       replacing a stalled Device
+   reconnect backoff        1s..15s    min(15000, 1000 * 2^min(attempt,4))
+   PREVIOUS_CALL_TIMEOUT_MS   2.5 s    cap on waiting for the prior call to close
+   DEVICE_IDLE_TIMEOUT_MS     1.5 s    wait for _activeCall to clear before
+                                       connect() (40 ms poll)
+
+ Reconnection NEVER redials a destination and NEVER destroys an active or
+ incoming call. When recovery fails, a manual Reconnect button appears on the
+ Dial and Answer pages.
+
+ 6.4 ERROR-CLASS SETS
+
+   RECONNECTABLE_ERROR_CODES = {20101, 20104, 31005, 31009, 31203, 31204,
+                                31205, 31207, 53000, 53001}
+   TOKEN_ERROR_CODES         = {20101, 20104, 31202, 31204, 31205}
+   TRANSIENT_SIGNALING_CODES = {31005, 31009, 53000, 53001}
+
+ Transport drops (31005/31009/53000/53001) do NOT discard an active call's
+ controls: the SDK re-sends its stored token when the socket reopens, and the
+ UI keeps Mute/Keypad/Hang up until the SDK confirms closure.
+
+ 53000 is the abnormal WebSocket close (1006) that Android performs on Chrome's
+ socket every time the user switches apps. It is expected on mobile, not a bug.
+
+ A HANGUP-context 31005 is an SDK artifact of Call._onHangup wrapping a gateway
+ error; the client inspects originalError and the hangup context rather than
+ tearing the Device down for every call-level 31005.
+
+ 6.5 AUDIO PATH DETAILS
+
+   - Chrome on Android exposes synthetic inputs named "Headset earpiece" and
+     "Speakerphone". Choosing one routes BOTH capture and playback to that
+     Android communication device. Automatic mode requests the earpiece unless a
+     headset (Wired/Bluetooth/USB) is connected - otherwise the loudspeaker's
+     audio is picked back up by the mic as echo.
+   - Live microphone switching uses the SDK input-device API. A failure leaves
+     the previous selection visible and shows an error; a missing device must be
+     re-selected or reset to Automatic.
+   - Capture is released when the call ends.
+   - Screen wake lock is held while a call is active.
+   - A remembered mic choice is stored under 'pstn-twilio.microphone'.
+ [apps/web/src/hooks/use-voice-device.tsx:213-234, CALL-QUALITY-COORDINATION.md]
+
+ 6.6 CLIENT-SIDE CALL UX PRIMITIVES
+
+   lib/outbound-ringback.ts   local "ring... ring..." while the far end rings
+                              (answerOnBridge means the audio path is silent
+                              until pickup); 440 + 480 Hz, 2 s on / 4 s off
+   voice/lib/ringtone.ts      synthesized custom ringtone, vibration patterns,
+                              end tone, keypad tones, audio unlock on first tap -
+                              and a SECOND ringback generator (startRingback,
+                              started when connectionState === 'ringing'), so an
+                              outbound call can have both ringbacks playing;
+                              see section 20.12
+   voice/lib/device.ts        device identity (crypto.randomUUID in localStorage),
+                              readable default name ("Galaxy A36 5G / Chrome",
+                              "iPhone 18 Pro / Safari"), iOS desktop-site-mode
+                              detection, per-device prefs (ringtone, vibrate,
+                              callNotifications)
+   lib/latest-save.ts         one in-flight write, always ends on the newest value
+
+   NOTE  voice.active becomes true as soon as a call is pending;
+         connectionState only becomes 'open' when the SDK accepts - for an
+         outbound call that is the moment the callee answers, because of
+         answerOnBridge. Anything that displays "in call" (the timer, the
+         call-quality panel, the recording dot) must key off 'open' and
+         connectedAt, never off active alone.
+
+
+================================================================================
+ 7. OUTBOUND CALL PATH (BROWSER -> PSTN)
+================================================================================
+
+ 1. TOKEN.    POST /api/voice/token -> { token, identity, expiresAt }.
+              Device registers.
+
+ 2. INTENT.   POST /api/calls/prepare-outbound   (throttle 30/min)
+              { selectedNumberId, destinationNumber, recordCall? }
+              The API:
+                - asserts the caller owns the number (or is OWNER),
+                - requires capabilitiesVoice and active,
+                - normalizes the destination to E.164 (libphonenumber/max),
+                - validates the caller ID against live Twilio, cached 60 s in
+                  Redis under
+                    twilio:callerid:valid:{accountSid}:{numberSid}:{e164}
+                  (a 404/20404 marks the number inactive, evicts the cache and
+                  raises number.twilio_missing in the audit log),
+                - creates OutboundCallIntent{ userId, phoneNumberId, identity,
+                  destinationE164, selectedCallerId, expiresAt = now + 5 min,
+                  recordCall (default true) },
+                - returns { outboundIntentId, selectedNumberId, selectedCallerId,
+                            destinationNumber, identity, expiresAt, recordCall }.
+              The caller-ID check and the identity upsert run in parallel, and
+              the audit write is fire-and-forget: this is on the "Next" path,
+              where 100 ms is heard as extra silence.
+              [apps/api/src/voice/voice.service.ts:153-224]
+
+              The browser opens the microphone while this request is in flight
+              (prepareCallAudio runs concurrently), so permission and
+              authorization cost one round trip, not two.
+
+ 3. CONNECT.  device.connect({
+                params: { selectedNumberId, destinationNumber, outboundIntentId },
+                audioConstraints, rtcConstraints: { audio }
+              })
+
+ 4. TWIML.    Twilio POSTs the TwiML App Voice URL:
+              POST /webhooks/twilio/voice/outbound
+              The controller extracts the identity from From ("client:user_..."),
+              and VoiceWebhookService.handleOutbound():
+                - rejects missing identity / parameters / invalid destination,
+                - consumes the intent (see below),
+                - persists the Call row immediately (fire-and-forget) so the log
+                  exists even if the call fails,
+                - returns TwiML:
+
+                  <Response>
+                    <Dial callerId="+1..." answerOnBridge="true" timeLimit="3600"
+                          [record="record-from-answer-dual"
+                           recordingStatusCallback=".../voice/recording"
+                           recordingStatusCallbackEvent="in-progress,completed,absent"
+                           recordingTrack="both" trim="do-not-trim"]>
+                      <Number statusCallback=".../voice/status"
+                              statusCallbackEvent="initiated,ringing,answered,completed">
+                        +1DESTINATION
+                      </Number>
+                    </Dial>
+                  </Response>
+
+              answerOnBridge: the callee's leg is only answered when they pick up,
+              so the browser hears silence and plays its own ringback.
+
+ 5. STATUS.   Twilio posts to /webhooks/twilio/voice/status at each transition;
+              the Call row and the realtime event follow (section 9).
+
+ 6. RECORDING. Recording callbacks hit /webhooks/twilio/voice/recording and are
+              upserted into CallRecording (section 11).
+
+ INTENT CONSUMPTION RULES  [apps/api/src/webhooks/voice.service.ts:519-590]
+
+   The intent is the authorization for one specific call. It is accepted only if
+     - the row exists, is not expired (5 min), and if already consumed, was
+       consumed by THIS CallSid (Twilio webhook retries must keep working),
+     - intent.identity equals the identity Twilio reports,
+     - that identity equals voiceIdentity(number.userId),
+     - intent.phoneNumberId equals selectedNumberId,
+     - intent.destinationE164 equals the normalized destination,
+     - intent.selectedCallerId equals the number's E.164,
+     - the number is still active, voice-capable and owned.
+   Consumption is an atomic updateMany guarded on consumedAt IS NULL and
+   expiresAt > now; a loser of the race is rejected. Every rejection is written
+   as a WebhookEvent of type voice.outbound.rejected with a reason
+   (missing_identity, missing_parameters, invalid_destination,
+   invalid_or_expired_intent).
+
+   Cleanup: a 30-minute interval deletes intents older than 24 h.
+
+ WHAT THE BROWSER DOES AFTER CONNECT
+
+   - local ringback while connectionState === 'ringing',
+   - on 'open', the call timer and in-call screen,
+   - on hangup: end tone, invalidate the call log and unread queries,
+   - a bounded follow-up lookup of the intent's Call row supplies the
+     authoritative outcome (no-answer, busy, decline) so a generic SDK error
+     is never misreported as a TwiML misconfiguration.
+
+ RECORDING DEFAULT DIFFERS BY FRONT END
+
+   console Dial page : user toggle; when on, the browser records for free and
+                       Twilio records a backup as well - unless the "No R2"
+                       switch is on, or the browser cannot record at all (then
+                       Twilio is the only recorder).
+                       [apps/web/src/pages/dial.tsx:517-566]
+   voice app dialer  : makeCall(..., { recordCall: false }) - outbound calls from
+                       the phone app are not Twilio-recorded.
+                       [apps/web/src/voice/components/call-manager.tsx:370]
+
+
+================================================================================
+ 8. INBOUND CALL PATH (PSTN -> BROWSER)
+================================================================================
+
+ 1. POST /webhooks/twilio/voice/inbound
+    TwilioSignatureGuard first (section 16). Then handleInbound():
+      - missing CallSid/To -> <Reject reason="busy"/>
+      - isInboundCallBlocked(To) -> reject, no call row
+      - unknown number -> reject
+      - inactive number or no owner -> reject
+      - upsert Call row (direction INBOUND, status from CallStatus)
+      - emit realtime "call.inbound.ringing"
+      - branch on VoiceAppContext.isVoiceUser(owner):
+
+    (A) VOICE-APP USER -> VoiceAppCallsService.inboundTwiml()
+        - blocked caller (BlockedNumber) -> handledBy='blocked', <Reject>
+        - do-not-disturb active -> voicemail TwiML
+        - else ringTwiml(): one <Dial answerOnBridge timeout=ringSeconds
+          timeLimit=14400 action=.../voice-app/dial-complete>
+            * <Client> for the user identity, with parameters
+              calledNumber, parentCallSid, recordCall, callerName
+              and a statusCallback .../voice-app/leg-status?leg=app&parent=<sid>
+            * up to 6 verified, enabled linked phones as <Number>, each with the
+              same leg-status callback (?leg=<forwardingId>) and, when screening
+              is on, url=.../voice-app/screen?fid=<id>&parent=<sid>
+            * callerId is preserved from the caller when it is valid E.164;
+              a withheld caller ID falls back to the dialed number
+        - if ringTwiml returns null (no devices, no linked phones) -> voicemail
+        - Web Push "incoming-call" to the user's subscribed devices (tag
+          "call-<sid>", url /voice/calls?answer=<sid>, 2-minute action token,
+          TTL 30 s, urgency high)
+
+    (B) CONSOLE USER -> browser-only routing
+        <Dial answerOnBridge timeout="30" timeLimit="3600" record="do-not-record"
+              action=".../voice/dial-complete[?fallback=agent]">
+          <Client><Identity>user_...</Identity>
+            <Parameter name="calledNumber">...
+            <Parameter name="parentCallSid">...
+            <Parameter name="recordCall">true|false
+            statusCallback = .../voice/status
+        If nobody answers, dial-complete returns <Reject reason="busy"/> -
+        never a greeting, never a voicemail, so a missed call costs no
+        voice-minute and creates no Twilio recording.
+
+ 2. ANSWER.   The browser accepts; the <Client> leg bridges and the caller hears
+              the callee. Because of answerOnBridge the caller keeps hearing
+              ringback until a human picks up.
+
+ 3. LEG STATUS (voice app).  POST /webhooks/twilio/voice-app/leg-status?leg=&parent=
+    - initiated/ringing/queued -> SADD the leg SID into
+      voiceapp:legs:<parentSid> (TTL 15 min)
+    - in-progress + leg=app -> markAnswered(parent, 'app')
+    - in-progress + leg=<forwardingId> -> if screening is OFF, markAnswered
+      with 'phone:<e164>' and the forwarding label
+
+    markAnswered() sets answeredAt once, moves status to IN_PROGRESS, records
+    handledBy, emits call.status.updated plus
+    voice-app.call-answered { callSid, handledBy, where } for every device (so
+    the others show "Answered on iPhone"), and pushes a silent
+    "call-answered" notification on the first answer.
+
+ 4. SCREENING (linked phones).  <Gather numDigits=1 timeout=8>:
+      "Call from <name or spoken number>. Press 1 to answer, or 2 to send it to
+       voicemail."
+    - 1 -> empty TwiML: screening ends, the caller is connected
+    - 2 -> delete the redial flag, cancel every other ringing leg, hang up
+    - no key -> hang up this leg; the caller keeps ringing elsewhere
+
+ 5. RING-HERE / DECLINE (app)
+    POST /api/voice-app/calls/:callSid/ring-here
+      - requires a call that is ringing, inbound, owned, not answered
+      - sets voiceapp:redial:<callSid> = 1 (TTL 120) then cancels other legs
+    POST /api/voice-app/calls/:callSid/decline
+      - marks handledBy='declined' (not missed), cancels legs
+      - the caller still lands in voicemail
+    POST /api/voice-app/calls/:callSid/answered { deviceId }
+      - records handledBy='app:<deviceId>' so the other devices know where it
+        went; "app" reported later by Twilio never overwrites it
+
+    A device opened from a push notification calls ring-here, then waits up to
+    25 s (ANSWER_INTENT_MS) for the <Client> leg to arrive, then accepts.
+
+ 6. DIAL COMPLETE (voice app).  POST /webhooks/twilio/voice-app/dial-complete
+    - DialBridged=true -> Hangup (the call is up; nothing left to do)
+    - caller gone (completed/canceled/busy/no-answer/failed) -> notify missed
+    - redial flag present -> ring again (takes the flag)
+    - otherwise -> notify missed, then voicemail TwiML
+
+ 7. LEG CANCELLATION.  cancelLegs() unions the Redis leg set with the live
+    Twilio child calls of the parent, then sets each to completed/canceled
+    (screening legs are in-progress and can only be ended). This is what makes
+    "decline" silence every other phone at once.
+    [apps/api/src/voice-app/voice-app-calls.service.ts:551-584]
+
+ 8. MESSAGES.  Inbound SMS to a voice-app number also pushes a "message"
+    notification (silenced while DND is on).
+
+ MULTI-DEVICE SEMANTICS IN ONE LINE
+   Every signed-in device rings simultaneously; the first to answer wins; the
+   others are told "Answered on <place>" and stop; a device that was closed can
+   be woken by Web Push and try to re-ring the same call.
+
+
+================================================================================
+ 9. CALL STATE, STATUS CALLBACKS, IDEMPOTENCY
+================================================================================
+
+ STATUS MAPPING  [apps/api/src/webhooks/voice-status.mapper.ts]
+   initiated -> INITIATED        in-progress | answered -> IN_PROGRESS
+   ringing   -> RINGING          completed -> COMPLETED
+   busy      -> BUSY             failed -> FAILED
+   no-answer -> NO_ANSWER        canceled -> CANCELED
+   anything else -> INITIATED
+
+ MONOTONIC RANK (a callback may never move a call backwards)
+   INITIATED 1, RINGING 2, IN_PROGRESS 3,
+   COMPLETED | BUSY | FAILED | NO_ANSWER | CANCELED 4
+   [apps/api/src/webhooks/voice.service.ts:109-118]
+
+ THE DESTINATION LEG RULE
+   Twilio reports the <Dial><Number> side as a SEPARATE CallSid. That leg's
+   outcome describes the same call (its answer is the bridge moment, its SIP
+   code explains a failure), but its duration and its end belong to the other
+   half. handleStatus() therefore detects "parentRow && !ownLeg" and writes only
+   the fields that describe this call:
+     - IN_PROGRESS with no answeredAt -> set answeredAt
+     - a terminal status only when the call was never answered
+     - COMPLETED with endedAt only when the call WAS answered
+   It never copies the destination leg's duration onto the row.
+
+ ANSWERED CALLS STAY ANSWERED
+   If answeredAt, status IN_PROGRESS or status COMPLETED is already set, a late
+   busy/no-answer callback cannot convert the call into a missed call.
+
+ SIP CODES SURVIVE PAYLOAD REPLACEMENT
+   SipResponseCode and ErrorCode are carried forward from the previous payload,
+   because the code that explains a failure arrives on the destination leg while
+   a later callback for the other leg replaces rawPayload.
+
+ IDEMPOTENCY (two layers)
+   dedupeKey = "voice:status:<CallSid>:<CallStatus>"
+               "voice:recording:<RecordingSid>:<RecordingStatus>"
+               "voice:inbound:<CallSid>", "voice:outbound:<CallSid>",
+               "voice:outbound-rejected:<CallSid>:<reason>"
+   1. Redis  webhook:processed:<dedupeKey> = 1, TTL 24 h
+   2. Postgres WebhookEvent.dedupeKey UNIQUE - the durable record.
+   The Redis key is only written AFTER the work succeeds, so a failure cannot
+   suppress a legitimate Twilio retry. On a Redis miss the DB is consulted and
+   Redis is warmed.
+
+ NOISE CONTROL
+   A blocked inbound call is never logged; a status callback for one is ignored
+   so the history stays clean.
+
+ CALL ROW FIELDS THAT CARRY MEANING
+   answeredAt      when a human (or the agent) answered
+   endedAt         when the call definitively ended
+   handledBy       voice app only: "app", "app:<deviceId>", "phone:<e164>",
+                   "blocked", "declined"
+   browserIdentity the SDK identity that placed an outbound call
+   selectedCallerId / destinationE164   outbound intent results
+   parentCallSid   the leg's parent, when Twilio gives one
+
+ CALL LOG KIND (voice app)  [apps/api/src/voice-app/voice-app.service.ts:398-419]
+   handledBy 'blocked'  -> blocked
+   handledBy 'declined' -> declined
+   direction OUTBOUND   -> outgoing
+   answeredAt set       -> answered
+   a playable voicemail -> voicemail
+   otherwise            -> missed
+   "Missed" in the API filter additionally excludes blocked and declined: a
+   call you declined was seen and dealt with.
+
+
+================================================================================
+ 10. VOICEMAIL
+================================================================================
+
+ TwiML built by VoiceAppCallsService.voicemailTwiml():
+
+   - voicemailEnabled = false -> "The person you are calling is not available.
+     Goodbye." + <Hangup>
+   - greetingMode = 'recorded' -> <Play> a WAV served by the API at an
+     unguessable token URL
+   - greetingMode = 'text'     -> <Say voice="Polly.Joanna">
+   - otherwise                -> a generic default sentence
+   - <Record action=".../voice-app/voicemail-done" maxLength="180" timeout="5"
+            playBeep="true" finishOnKey="#" trim="trim-silence"
+            recordingStatusCallback=".../voice-app/voicemail-recording"
+            recordingStatusCallbackEvent="completed,absent"/>
+
+ GREETING STORAGE
+   VoicemailGreeting{ userId, audio Bytes, contentType, durationMs, token }
+   The client uploads base64 WAV (max 1.5 MB, must start with RIFF/WAVE) and
+   caps the recording at VOICE_GREETING_MAX_MS = 60 s.
+   Every save mints a NEW 24-byte token, so Twilio can never replay a cached
+   older greeting. Twilio fetches media without a signature, so the token IS the
+   credential: 20-64 chars of [A-Za-z0-9_-], optional ".wav".
+   [apps/api/src/voice-app/voice-app-settings.service.ts:87-148;
+    voice-app-webhooks.controller.ts:161-173]
+
+ RECORDING CALLBACK
+   CallRecording upsert keyed by twilioRecordingSid (unique):
+     source = 'voicemail', channels = 1, duration, status COMPLETED|ABSENT|
+     IN_PROGRESS, rawPayload kept.
+   On COMPLETED with duration >= 1 s:
+     - Redis SET voiceapp:vm-notified:<recordingSid> NX EX 86400 (dedupe)
+     - Web Push "voicemail" (title "Voicemail from <name>", TTL 24 h)
+     - realtime voice-app.sync ['voicemail','calls']
+
+ READING IT
+   GET /api/voice-app/voicemail                    paginated, cursor-based
+   GET /api/voice-app/voicemail/:id/media          streams the audio
+   POST /api/voice-app/voicemail/:id/heard         marks heardAt, syncs
+   A voicemail is playable only when status COMPLETED and durationSeconds >= 1;
+   shorter recordings are treated as absent. Voicemail history is bounded by
+   VoiceSettings.historyStartsAt (the user's own history start).
+
+ TRANSCRIPTION IS NOT IMPLEMENTED
+   VoiceSettings.voicemailTranscribe, CallRecording.transcript and
+   CallRecording.transcriptStatus all exist and are mapped out to the client,
+   but nothing in the API ever writes a transcript - only older rows have one,
+   and the phone app renders it when present. Treat transcription as a stored
+   preference with no processor behind it; do not promise it in UI copy.
+
+ SHORT VS LONG RECORDINGS
+   A voicemail shorter than 1 s is stored but hidden (it was a hang-up, not a
+   message). A browser-recorded call shorter than 90 s is discarded entirely.
+   The two thresholds are unrelated and live in different layers.
+
+ LINKED-PHONE VOICEMAIL IS NOT OURS
+   That is why screening exists: a linked phone that picks up would otherwise
+   hand the caller to that phone's carrier voicemail.
+
+ LEGACY VOICEMAIL URLS
+   /webhooks/twilio/voice/dial-complete and /webhooks/twilio/voice/voicemail
+   still exist and are guarded: they refuse to play a greeting or start a
+   <Record> on an unanswered call, so a stale Twilio config cannot bill a
+   greeting to nobody.
+   [apps/api/src/webhooks/voice.service.ts:222-238]
+
+
+================================================================================
+ 11. RECORDINGS: BROWSER, TWILIO, R2 ARCHIVER
+================================================================================
+
+ Three producers, one table, one storage target.
+
+ 11.1 THE BROWSER RECORDS (free)
+
+ Because the answering browser already has both audio legs, it can record with
+ MediaRecorder at zero marginal cost. lib/call-recorder.ts + lib/browser-recordings.ts:
+
+   - starts when the call is answered, stops on disconnect
+   - codec negotiated per platform (audio/webm;codecs=opus preferred, then
+     ogg, then mp4); a browser with none of them reports "unsupported" and the
+     caller asks Twilio to record instead
+   - chunks are persisted to IndexedDB as they arrive (survives a reload)
+   - a finished recording shorter than MIN_UPLOAD_SECONDS = 90 s is deleted
+     everywhere and never uploaded or downloaded (cold-call hang-ups must not
+     fill the disk)
+   - otherwise it is uploaded to POST /api/recordings/browser?uploadId&callSid&
+     startedAt&durationSeconds with Content-Type audio/webm|ogg|mp4, max 64 MB
+   - failures wait in IndexedDB and retry every 60 s; 400/403/409/413 are
+     permanent. Unuploaded audio is kept 14 days.
+   - "No R2" mode on the Dial page discards the recording instead of uploading
+   - a webm whose duration metadata is missing is repaired client-side
+     (fix-webm-duration) so players show the right length
+   [apps/web/src/lib/browser-recordings.ts:14-70, 419-486]
+
+ 11.2 TWILIO RECORDS (when needed)
+
+   Outbound: <Dial record="record-from-answer-dual"> with
+     recordingChannels dual, recordingTrack both, trim do-not-trim,
+     callbacks in-progress/completed/absent.
+   Inbound (console numbers): when the browser cannot record, the answering page
+     calls POST /api/recordings/twilio-backup { callSid } and the API starts a
+     dual-channel recording on the live call
+     (TwilioService.startCallRecording).
+   Voicemail: the <Record> verb above.
+   Every callback lands on /webhooks/twilio/voice/recording (or the voice-app
+   voicemail-recording endpoint) and upserts CallRecording keyed by
+   twilioRecordingSid.
+
+ 11.3 THE ARCHIVER MOVES TWILIO -> R2
+
+ RecordingArchiverService, started only when R2 is configured:
+
+   every 3 minutes (SWEEP_MS), under the Redis lock "recordings:archive-lock"
+   (10-minute TTL, so two API machines never copy the same file):
+     1. take up to 10 rows: status COMPLETED, storedAt NULL,
+        twilioRecordingSid NOT NULL, archiveAttempts < 5,
+        updatedAt older than 10 min (SETTLE_MS - gives the Dial page and the
+        voicemail transcription time to fetch it first)
+     2. for each: GET the MP3 from api.twilio.com with basic auth (streamed,
+        not buffered - dual-channel long calls exceed 100 MB),
+        PUT to R2 with Content-MD5, verify the ETag equals the body MD5 and a
+        HEAD reports the same size, then record storageKey / contentType /
+        sizeBytes / storedAt and clear archiveError
+     3. unless RECORDINGS_DELETE_FROM_TWILIO=false, delete the Twilio copy and
+        stamp twilioDeletedAt
+   Failures increment archiveAttempts (max 5) and keep archiveError; a 404 from
+   Twilio ("already gone") jumps straight to the attempt cap.
+
+   Object key: recordings/<UTC year>/<month>/<CallSid>/<RecordingSid>.<ext>
+   ext from content type: mp3, webm, ogg, m4a, wav (default mp3).
+   [apps/api/src/recordings/recording-archiver.service.ts,
+    recording-storage.service.ts:52-91]
+
+   Rows are the schedule: a restart or deploy loses nothing, and a sweep simply
+   resumes. If R2 is not configured the archiver logs
+   "R2 is not configured; recordings stay at Twilio" and never runs.
+
+ 11.4 PLAYBACK ALWAYS WORKS
+
+ RecordingMediaService.open() prefers storageKey (R2); otherwise it streams from
+ Twilio; if Twilio 404s because the archiver just deleted it, it re-reads the
+ row and falls back to R2. Callers stream the audio straight to the HTTP
+ response with Cache-Control: private, no-store.
+ [apps/api/src/recordings/recording-media.service.ts:30-49]
+
+ SURFACES
+   GET /api/numbers/:numberId/calls/:callId/recordings/:recordingId/media
+   GET /api/voicemail/:recordingId/media
+   GET /api/voice-app/voicemail/:id/media
+
+
+================================================================================
+ 12. REALTIME CHANNEL (SOCKET.IO)
+================================================================================
+
+ Gateway: RealtimeGateway (@WebSocketGateway, transports websocket + polling,
+ CORS origin true with credentials). Namespace: default. Path: /socket.io.
+
+ AUTH
+   The JWT is read from handshake.auth.token, else Authorization: Bearer, else
+   ?token=. It is verified with the same JWT_SECRET as HTTP. Failure emits
+   "auth.error" and disconnects. The client then joins:
+     user:<userId>   always
+     owners          when the DB (or the token, if the DB is down) says OWNER
+   [apps/api/src/realtime/realtime.gateway.ts]
+
+ EVENT NAMES  [packages/shared/src/events/index.ts]
+   server -> client
+     number.created        number.updated        number.deleted
+     sms.received          sms.sent              sms.status.updated
+     call.inbound.ringing  call.outbound.started call.status.updated
+     ai-call.updated       email-finder.found
+     voice-app.sync        voice-app.call-answered
+     twilio.webhook.error  system.health.changed
+   client -> server
+     client.presence  voice.device.ready  voice.device.unavailable
+
+ ROUTING RULE
+   Number-scoped events reach the number's owner AND every OWNER-role socket,
+   cached 60 s per number. The promise cache also keeps events for one number in
+   the order they were sent. ai-call and webhook-error events go to owners only.
+
+ VOICE-APP SYNC
+   Rather than streaming full payloads for every mutation, the API emits
+     voice-app.sync { kinds: ['calls' | 'voicemail' | 'messages' | 'settings' |
+                              'forwarding' | 'blocked' | 'read' | ...] }
+   to the user's room and each device refetches what changed.
+   voice-app.call-answered carries { callSid, handledBy, where } so the devices
+   that did NOT answer can say "Answered on <place>".
+
+ The console listens to the same socket through lib/realtime.ts (singleton) and
+ the use-realtime-* hooks, updating React Query caches in place.
+
+ DEVICE LIVENESS IS NOT AN EVENT
+   client.presence, voice.device.ready and voice.device.unavailable are declared
+   in the shared event contract but nothing in the API or the web app emits or
+   listens to them. A device proves it is alive with a REST check-in every
+   60 seconds while the tab is visible: PUT /api/voice-app/devices/:id
+   { name, platform }, also fired on visibilitychange. That is what keeps the
+   "Your devices" list honest and what push subscriptions hang off.
+
+
+================================================================================
+ 13. WEB PUSH AND THE SERVICE WORKER
+================================================================================
+
+ WHY IT EXISTS
+   A browser tab that is closed, backgrounded, or asleep on Android cannot ring.
+   Web Push wakes the service worker, which shows a notification with Answer and
+   Decline actions; tapping it opens /voice/calls?answer=<CallSid>, and the page
+   asks the API to ring that device again (ring-here).
+
+ SERVER  [apps/api/src/voice-app/voice-push.service.ts]
+   enforces VAPID details once; disabled silently if the keys are missing or
+   invalid. Sends with TTL and urgency, per device:
+
+     type              title                       tag              url
+     incoming-call     caller name / number        call-<sid>       /voice/calls?answer=<sid>
+     call-answered     caller name                 call-<sid>       /voice/calls
+     missed-call       "Missed call"               call-<sid>       /voice/calls
+     voicemail         "Voicemail from <name>"     call-<sid>       /voice/voicemail
+     message           "New message"               sms-<e164>       /voice/messages/<e164>
+
+   A 404/410 from the push service clears that device's endpoint/keys.
+   Sends never throw upward: notifications are best effort.
+
+ ACTION TOKEN
+   The service worker has no session, so an incoming-call push carries
+     token = "<CallSid>.<userId>.<exp>.<HMAC-SHA256 base64url>"
+   signed with key "voice-push:" + JWT_SECRET, valid 2 minutes.
+   The notification's Decline button POSTs it to
+   /api/voice-app/push-actions/decline (unauthenticated, throttled 20/min),
+   which verifies the token with a timing-safe compare and declines that one
+   call. This is the only unauthenticated voice-app write path.
+
+ CLIENT  [apps/web/src/voice/lib/push.ts, apps/web/public/voice-sw.js]
+   - registers /voice-sw.js?api=<encoded API base> with scope /voice/
+   - subscribes with applicationServerKey = VAPID public key from bootstrap;
+     a subscription whose key differs is removed and recreated
+   - iPhone/iPad report "needs-install": iOS only allows notifications for apps
+     added to the Home Screen
+   - voice.webmanifest makes /voice installable as its own app (names, icons,
+     standalone display); the page swaps the manifest link while it is mounted
+
+ SERVICE WORKER BEHAVIOUR
+   - no fetch handler at all, so it can never change how pages load
+   - install: skipWaiting; activate: clients.claim
+   - on push: postMessage {type:'voice-push'} to every window, then decide
+     whether to show a notification - an incoming-call push is SKIPPED when a
+     window is focused and visible, because the app is already showing its own
+     full-screen call
+   - notification options: icon /voice-icon-192.png, badge /voice-badge.png,
+     tag (same tag replaces), requireInteraction for incoming calls, a 7-beat
+     vibration pattern, and actions:
+       incoming-call -> [Answer] [Decline]
+       message       -> [Reply]
+       missed-call   -> [Call back]
+       voicemail     -> [Listen]
+   - notificationclick: "decline" POSTs the action token (falling back to a
+     postMessage to an open window); anything else focuses an existing /voice
+     window and posts {type:'voice-open', url}, or opens a new one
+
+   Foreground-but-hidden calls also get a page-level notification
+   (showLocalNotification) so an open tab that is not on screen still alerts.
+
+
+================================================================================
+ 14. DATA MODEL (VOICE TABLES)
+================================================================================
+
+ Schema: apps/api/prisma/schema.prisma, Postgres schema "pstn".
+
+ User                role (OWNER|ADMIN|OPERATOR|VIEWER), experience
+                     ('voice' selects the phone app), disabledAt.
+ PhoneNumber         userId, twilioIncomingPhoneNumberSid, phoneNumberE164,
+                     friendlyName, country, capabilitiesVoice/Sms/Mms,
+                     voiceWebhookUrl, smsWebhookUrl, statusCallbackUrl,
+                     tags (Json: recordInboundInBrowser, ...), active,
+                     purchasedAt, releasedAt.
+ Call                twilioCallSid UNIQUE, parentCallSid, direction,
+                     fromE164, toE164, browserIdentity, selectedCallerId,
+                     destinationE164, status, durationSeconds, price,
+                     priceUnit, rawPayload (Json), startedAt, answeredAt,
+                     endedAt, handledBy, phoneNumberId.
+                     Index (phoneNumberId, createdAt DESC), (twilioCallSid).
+ CallRecording       twilioRecordingSid UNIQUE (NULL for browser recordings),
+                     twilioCallSid, recordingUrl, status, durationSeconds,
+                     channels, source ('voicemail' | 'browser' | twilio's own),
+                     track, rawPayload, startedAt, transcript /
+                     transcriptStatus (legacy: nothing writes them),
+                     heardAt, storageKey, contentType, sizeBytes, storedAt,
+                     twilioDeletedAt, archiveAttempts, archiveError, callId.
+                     Indexes on callId, twilioCallSid, status+storedAt.
+ VoiceIdentity       identity UNIQUE, userId, phoneNumberId, label.
+ OutboundCallIntent  userId, phoneNumberId, identity, destinationE164,
+                     selectedCallerId, recordCall, expiresAt, consumedAt,
+                     consumedByCallSid.
+ VoiceSettings       userId PK: historyStartsAt, ringDevices, screenCalls,
+                     ringSeconds (default 25), doNotDisturb, doNotDisturbUntil,
+                     voicemailEnabled, voicemailTranscribe, greetingMode
+                     ('default'|'text'|'recorded'), greetingText.
+ VoicemailGreeting   userId PK, audio Bytes, contentType, durationMs,
+                     token UNIQUE.
+ VoicemailDrop       userId PK, audio, contentType, durationMs, token UNIQUE
+                     (the Dial page's "Drop voicemail" clip).
+ ForwardingNumber    userId, e164, label, enabled, verifiedAt, verifyStatus,
+                     verifyCodeHash, verifyExpiresAt, verifyCallSid.
+                     Unique (userId, e164); max 6 per user.
+ BlockedNumber       userId, e164; unique (userId, e164).
+ UserDevice          id (client-generated), userId, name, platform,
+                     pushEndpoint, pushP256dh, pushAuth; one row per browser
+                     or installed app.
+ Contact / ContactPhone   contacts with one or more E.164 numbers each.
+ ReadMarker          (userId, key) -> readAt; keys 'calls' and 'sms:<e164>'
+                     drive the unread badges.
+ WebhookEvent        provider, eventType, signatureValid, twilioSid,
+                     dedupeKey UNIQUE, rawPayload, processedAt. The durable
+                     idempotency ledger for every Twilio callback.
+ AuditLog            actor, action, entity, ipAddress, userAgent, metadata -
+                     append-only; every mutation writes one.
+ AiCall, DoNotCallNumber, GoogleSheetsConnection, SheetsPushLog, SmsCampaign,
+ SmsMessage, NumberSearch, Session, TwilioAccount, AppSetting - adjacent
+ domains that share the same database.
+
+ ENUMS
+   CallStatus      INITIATED | RINGING | IN_PROGRESS | COMPLETED | BUSY |
+                   FAILED | NO_ANSWER | CANCELED
+   CallDirection   INBOUND | OUTBOUND
+   RecordingStatus IN_PROGRESS | COMPLETED | ABSENT
+   MessageDirection, MessageStatus, UserRole, NumberType,
+   WhatsAppCompatibilityStatus, WebhookProvider, AiCallDirection, AiCallStatus
+
+
+================================================================================
+ 15. HTTP AND WEBHOOK SURFACE
+================================================================================
+
+ All API routes are prefixed /api and require a bearer JWT unless marked
+ "public". Webhook routes are NOT prefixed and are protected by
+ TwilioSignatureGuard instead of a JWT.
+
+ 15.1 AUTH & HEALTH
+   POST /api/auth/login                       public
+   POST /api/auth/bootstrap-owner             public, BOOTSTRAP_TOKEN-gated
+   GET  /api/auth/me
+   POST /api/auth/change-password
+   GET  /api/health                           public, liveness only
+   GET  /api/health/db | /api/health/redis | /api/health/twilio
+   GET  /api/diagnostics                      full report: checks, webhook
+                                              snapshot, env shape
+
+ 15.2 VOICE (device + outbound authorisation)
+   POST /api/voice/token                        20/min
+   GET  /api/voice/identity
+   GET  /api/voice/device-config?tz=
+   GET  /api/voice/numbers/:numberId/recording-preference
+   PUT  /api/voice/numbers/:numberId/recording-preference
+   POST /api/calls/prepare-outbound             30/min
+
+ 15.3 CALLS & RECORDINGS
+   GET  /api/numbers/:numberId/calls
+   GET  /api/numbers/:numberId/calls/analytics?days=
+   GET  /api/numbers/:numberId/calls/:callId
+   GET  /api/numbers/:numberId/calls/:callId/recordings/:recordingId/media
+   GET  /api/numbers/:numberId/last-dial?destination=
+   GET  /api/numbers/:numberId/last-dialed
+   GET  /api/numbers/:numberId/outbound-intents/:intentId/call
+   POST /api/calls/:callId/hangup
+   POST /api/calls/:callId/notes
+   GET  /api/voicemail                          OWNER/ADMIN
+   GET  /api/voicemail/:recordingId/media       OWNER/ADMIN
+   POST /api/recordings/browser                 raw body upload
+   POST /api/recordings/twilio-backup           { callSid }
+
+ 15.4 VOICE APP (all gated by JwtAuthGuard + VoiceExperienceGuard)
+   GET  /api/voice-app/bootstrap         numbers, identity, settings,
+                                         forwarding, blocked, unread,
+                                         pushPublicKey
+   GET  /api/voice-app/unread
+   POST /api/voice-app/read
+   GET  /api/voice-app/calls?filter=all|missed&cursor&limit
+   POST /api/voice-app/calls/:callSid/ring-here
+   POST /api/voice-app/calls/:callSid/decline
+   POST /api/voice-app/calls/:callSid/answered
+   GET  /api/voice-app/voicemail | /:id/media | POST /:id/heard
+   GET  /api/voice-app/conversations | /:counterpart
+   POST /api/voice-app/messages          20/min
+   GET|PATCH /api/voice-app/settings
+   PUT|DELETE /api/voice-app/settings/greeting
+   GET  /api/voice-app/settings/greeting/audio
+   GET|POST /api/voice-app/blocked ; DELETE /api/voice-app/blocked/:number
+   GET|POST /api/voice-app/forwarding ; PATCH|DELETE /:id ;
+     POST /api/voice-app/forwarding/:id/verify   4/min
+   GET|POST /api/voice-app/contacts ; POST /contacts/import ;
+     PUT|DELETE /contacts/:id
+   GET  /api/voice-app/devices ; PUT|PATCH|DELETE /devices/:id ;
+     PUT|DELETE /devices/:id/push
+   POST /api/voice-app/push-actions/decline     PUBLIC (action token), 20/min
+
+ 15.5 TWILIO WEBHOOKS - console / shared
+   POST /webhooks/twilio/voice/inbound
+   POST /webhooks/twilio/voice/outbound
+   POST /webhooks/twilio/voice/status             204
+   POST /webhooks/twilio/voice/dial-complete      (also answers /voicemail)
+   POST /webhooks/twilio/voice/voicemail/complete
+   POST /webhooks/twilio/voice/recording          204
+   POST /webhooks/twilio/voice/reject             static <Reject reason="busy"/>
+   POST /webhooks/twilio/voice/fallback
+   POST /webhooks/twilio/messaging/inbound
+   POST /webhooks/twilio/messaging/status
+
+ 15.6 TWILIO WEBHOOKS - voice app
+   POST /webhooks/twilio/voice-app/dial-complete
+   POST /webhooks/twilio/voice-app/leg-status?leg=&parent=        204
+   POST /webhooks/twilio/voice-app/screen?fid=&parent=
+   POST /webhooks/twilio/voice-app/screen-result?fid=&parent=
+   POST /webhooks/twilio/voice-app/voicemail-done
+   POST /webhooks/twilio/voice-app/voicemail-recording           204
+   POST /webhooks/twilio/voice-app/verify?fid=&attempt=
+   POST /webhooks/twilio/voice-app/verify-check?fid=&attempt=
+   POST /webhooks/twilio/voice-app/verify-status?fid=            204
+   GET  /webhooks/twilio/voice-app/greeting/:token(.wav)   PUBLIC by token
+
+ 15.7 FRONT-END ROUTES
+   /login
+   /voice/*                     lazy-loaded phone app
+     calls | messages | messages/:counterpart | voicemail | contacts
+     contacts/:id | contacts/new | settings | search
+   /dashboard /numbers /numbers/new /numbers/:numberId
+   /numbers/:numberId/{messages,calls,recordings,answer,dial}
+   /voicemail-drop /sms-campaign
+   /settings /settings/{twilio,security,diagnostics,sheets}
+
+
+================================================================================
+ 16. SECURITY CONTROLS
+================================================================================
+
+ WEBHOOK AUTHENTICITY
+   Every /webhooks/twilio/* endpoint runs TwilioSignatureGuard:
+     - reads X-Twilio-Signature
+     - reconstructs the exact URL Twilio signed from X-Forwarded-Proto /
+       X-Forwarded-Host / Host + originalUrl (falling back to
+       TWILIO_WEBHOOK_BASE_URL when no host header is present)
+     - validates with Twilio's HMAC-SHA1 validateRequest over all POST params
+     - on failure: 403 + a warning line (URL, signature, and only the LENGTH and
+       first 4 chars of the configured token, never the token)
+   [apps/api/src/webhooks/twilio-signature.guard.ts]
+
+   The guard is registered per-controller (voice, voice-app, messaging). Note
+   the ordering requirement: the raw body must be parsed as
+   application/x-www-form-urlencoded, which Nest does by default for Twilio.
+
+ SIGNATURE-LESS TWILIO MEDIA
+   Twilio fetches <Play> media without a signature. Voicemail greetings are
+   therefore protected by an unguessable 24-byte token (re-minted on every
+   upload) and by strict token-shape validation.
+
+ SESSION
+   Email/password login with argon2id hashes, JWT bearer sessions
+   (JWT_SECRET), JwtStrategy re-validates the user on every request and attaches
+   { id, email, role, experience }. Role checks use @Roles + RolesGuard for
+   owner/admin-only reads.
+
+ EXPERIENCE ISOLATION
+   /api/voice-app/* is gated by VoiceExperienceGuard: a user whose
+   User.experience is not 'voice' receives 403. The router applies the same
+   rule client-side (components/require-auth.tsx), so a console account cannot
+   land on /voice/* and a voice account is redirected to its phone app. The
+   phone app bundle is code-split, so console users never download it.
+
+ SECRET PLACEMENT
+   Twilio credentials exist only on the API. The browser sees exactly one
+   Twilio secret: a 1-hour Voice Access Token scoped to one identity, one
+   application, incoming allowed. No Account SID/Auth Token is ever shipped.
+   VITE_* variables are the only client-visible configuration.
+
+ WEB PUSH WITHOUT A SESSION
+   The Decline action uses a 2-minute HMAC token bound to (CallSid, userId,
+   exp) and compared with timingSafeEqual. It can decline ONE ringing call and
+   nothing else.
+
+ AUDIT TRAIL
+   Every mutation writes AuditLog via AuditService.log: voice.token_issued,
+   voice.outbound_prepared, voice.number_blocked,
+   voice.forwarding_verification_started, voice.inbound_recording_preference_updated,
+   number.twilio_missing, ai_inbound.*, and so on.
+
+ RATE LIMITS  (Nest throttler, per IP)
+   global short  10 / 60 s     global medium 100 / 15 min
+   /voice/token               20 / 60 s
+   /calls/prepare-outbound    30 / 60 s
+   /voice-app/messages        20 / 60 s
+   /voice-app/forwarding/:id/verify   4 / 60 s
+   /voice-app/push-actions/decline   20 / 60 s
+
+ TRANSPORT & HEADERS
+   helmet defaults, cookie-parser, strict CORS allow-list with credentials,
+   forced HTTPS at the edge (Fly force_https), HSTS and CSP for the Pages site
+   (deploy/cloudflare-pages/_headers).
+
+ CREDENTIAL HYGIENE
+   .env and env.txt are gitignored. Production secrets live as Fly secrets.
+   The repository is public: never commit recordings, tokens, or caller audio
+   (see the warning in CALL-QUALITY-COORDINATION.md about a .webm holding a
+   callee's voice).
+
+
+================================================================================
+ 17. CONFIGURATION MATRIX
+================================================================================
+
+ Grouped by concern. "API" = Fly secrets; "WEB" = Cloudflare Pages build env;
+ "OPS" = local .env used by scripts. Values omitted deliberately.
+
+ CORE
+   NODE_ENV, PORT, PUBLIC_BASE_URL, WEB_APP_URL, CORS_ORIGINS, COOKIE_DOMAIN
+
+ TWILIO  (API, OPS)
+   TWILIO_ACCOUNT_SID          account
+   TWILIO_AUTH_TOKEN           REST + webhook signature validation
+   TWILIO_API_KEY_SID          signs Voice Access Tokens; REST alternative
+   TWILIO_API_KEY_SECRET
+   TWILIO_TWIML_APP_SID        the outbound TwiML application
+   TWILIO_WEBHOOK_BASE_URL     base for every URL Twilio is given
+   TWILIO_VOICE_STATUS_CALLBACK_URL        (optional override)
+   TWILIO_MESSAGING_STATUS_CALLBACK_URL    (optional override)
+   TWILIO_DEFAULT_COUNTRY      number import / formatting default
+
+ DATA
+   DATABASE_URL                 Supabase pooler, schema=pstn
+   DIRECT_DATABASE_URL          migrations
+   REDIS_URL                    Upstash (rediss://)
+
+ AUTH
+   JWT_SECRET, SESSION_SECRET, BOOTSTRAP_TOKEN, OWNER_EMAIL,
+   OWNER_INITIAL_PASSWORD
+
+ RECORDINGS / STORAGE
+   R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_RECORDINGS_BUCKET,
+   R2_ACCOUNT_ID (defaults to CLOUDFLARE_ACCOUNT_ID),
+   RECORDINGS_DELETE_FROM_TWILIO (default true)
+
+ WEB PUSH
+   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT
+
+ FRONT END (build-time, WEB)
+   VITE_API_BASE_URL  e.g. https://api.bestsoftphone.site/api
+   VITE_WS_URL        e.g. wss://api.bestsoftphone.site
+   VITE_APP_NAME
+   VITE_REPEAT_DIAL_WARNING_ENABLED   parsed but never read (dead switch)
+   VITE_API_PROXY_TARGET              dev only: Vite proxies /api and
+                                      /socket.io here so the SPA runs against a
+                                      local API (see apps/web/vite.config.ts)
+
+ GOOGLE (Sheets / Gmail / Calendar, post-call CRM)
+   GOOGLE_CLOUD_CLIENT_ID, GOOGLE_CLOUD_CLIENT_SECRET,
+   GOOGLE_SHEETS_OAUTH_REDIRECT_URI, US_CONQUEST_SHEET_ID,
+   TOKEN_ENCRYPTION_KEY (encrypts stored refresh tokens),
+   plus legacy GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET pairs
+
+ VAPI (AI caller, adjacent)
+   VAPI_PRIVATE_KEY, VAPI_PHONE_NUMBER_ID, VAPI_ASSISTANT_ID,
+   VAPI_WEBHOOK_SECRET, AI_CALLER_NUMBER, AI_DEMO_NUMBER, AI_AGENT_NAME,
+   AI_BUSINESS_NAME, AI_HOST_NAME, AI_DEFAULT_STATE,
+   AI_CALL_WINDOW_START_HOUR / END_HOUR, CONSULT_* tuning
+
+ OTHER INTEGRATIONS PRESENT
+   DEEPGRAM_API_KEY, DEEPSEEK_API_KEY, BRAVE_API_KEY / BEAVE_API_KEY,
+   GOOGLE_SEARCH_API_KEY, EMAIL_FINDER_* (worker token, limits, cookies),
+   META_API_KEY, GITHUB_API / GITHUB_WEBHOOK_SECRET,
+   CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN / CLOUDFLARE_ZONE_ID,
+   NAMECHEAP_DOMAIN / NAMECHEAP_API_USER / NAMECHEAP_API_KEY
+
+ WHAT BREAKS IF MISSING
+   TWILIO_*        browser cannot register (20101) or calls arrive unsigned
+   R2_*            recordings stay at Twilio; POST /api/recordings/browser 503
+   VAPID_*         no push notifications; ringing still works while open
+   REDIS_URL       dedupe falls back to Postgres; archiver lock is skipped
+   DATABASE_URL    nothing works
+
+
+================================================================================
+ 18. OPERATIONS RUNBOOK
+================================================================================
+
+ FIRST-TIME / NEW NUMBER
+   1. buy or import the number in Twilio
+   2. pnpm --filter @pstn-twilio/api exec tsx --env-file=../../.env \
+        scripts/twilio-sync.ts import --owner=<USER_ID>
+   3. ... scripts/twilio-sync.ts configure
+   4. ... scripts/twilio-sync.ts verify        (must exit 0)
+   5. ... scripts/inbound-policy.ts             (audit output)
+   6. ... scripts/inbound-policy.ts --apply     (manual-answer policy)
+   7. place one inbound and one outbound test call; check /api/diagnostics
+
+ DAILY / WEEKLY HEALTH
+   GET /api/health              liveness (what Fly probes)
+   GET /api/health/db           SELECT 1
+   GET /api/health/redis        PING (reports down but returns 200)
+   GET /api/health/twilio       account active + API key + TwiML App URL drift
+   GET /api/diagnostics         all of the above plus a webhook snapshot
+                                (total events, last event, last invalid
+                                signature) and the environment shape
+
+ DRIFT REPAIR
+   twilio-sync verify reports: twiml-app.voiceUrl, twiml-app.voiceMethod,
+   active-missing-on-twilio, phone-number, voiceUrl, smsUrl, statusCallback,
+   capabilities.voice, capabilities.sms, missing-in-db.
+   Fix with `configure`; for a field configure does not own, edit Twilio and
+   re-run verify.
+
+ DEPLOY
+   API:    push to main (CI builds, then Fly deploys if API inputs changed), or
+           Actions -> Run workflow. Fly runs `prisma migrate deploy` as the
+           release command and refuses the release if /api/health fails.
+   WEB:    Cloudflare Pages builds on push (shared build then web build).
+           Remember _headers and _redirects must be copied into the build.
+   ORDER:  API first when the API gains a new endpoint the new UI calls; the UI
+           is safe to deploy after because it tolerates older APIs (e.g. it
+           treats a missing `recordCall` in prepare-outbound as true).
+
+ MIGRATIONS
+   pnpm prisma:generate / pnpm prisma:migrate (dev)
+   production: automatic via release_command / container CMD.
+
+ SECRET ROTATION
+   Auth Token  -> update TWILIO_AUTH_TOKEN, redeploy; webhook signature checks
+                  use it, so verify one live call immediately.
+   API Key     -> create a new key in Twilio, set TWILIO_API_KEY_SID/SECRET,
+                  redeploy, then delete the old key (Access Tokens signed with
+                  the old key stop working at their 1-hour expiry).
+   VAPID keys  -> changing them invalidates every existing subscription; each
+                  device re-subscribes on next launch (push resumes then).
+   JWT_SECRET  -> invalidates all sessions AND all outstanding push action
+                  tokens.
+
+ MANUAL VERIFICATION OF THE INBOUND POLICY
+   Inbound-policy's `--apply` probes /webhooks/twilio/voice/{reject,fallback,
+   inbound,dial-complete,voicemail,voicemail/complete} with a correctly signed
+   empty POST and requires <Reject reason="busy"/>. Signed probes prove routing,
+   not billing: confirm zero duration/price on a real missed call in Twilio.
+
+ OFFLINE / EMERGENCY
+   Numbers can be pointed at .../voice/reject for a busy signal, at
+   .../voice/inbound for browser answering, or at Vapi's
+   https://api.vapi.ai/twilio/inbound_call for agent answering. The AI caller
+   line's mode switch (blocked | browser | browser-then-agent) does exactly this
+   through InboundCallsService.
+
+
+================================================================================
+ 19. FAILURE MODES AND ERROR-CODE REFERENCE
+================================================================================
+
+ 20101  Invalid Access Token.
+        Wrong API key/secret, expired token, or TwiML App drift. Check
+        /api/health/twilio, then twilio-sync verify. Client recovers by
+        fetching a fresh token.
+ 20104  Access Token expired - client refreshes and re-registers.
+ 31000  Twilio call error. Often a media hiccup that Twilio recovers; the SDK
+        keeps the call when status is still open/reconnecting. A HANGUP-context
+        31000/31005 is inspected, not treated as transport failure.
+ 31005  Signaling disconnected (gateway error). Recoverable; the SDK re-sends
+        its stored token. SDK 2.18.5 can wrap a gateway error as
+        ConnectionError(31005) from Call._onHangup - the client checks
+        originalError and the HANGUP context before any device recovery.
+ 31009  Transport unavailable. Recoverable; edge order is honoured on the
+        replacement Device.
+ 31202/31203/31204/31205/31207  signaling/token-related; token errors force a
+        fresh token, others rotate the Device.
+ 31401  Microphone permission denied. The UI explains how to re-grant; it does
+        not retry blindly.
+ 31603  SIP 603 Decline. Twilio's own wording: the destination declined before
+        connecting. Screening apps and carrier blocks answer with a greeting
+        and then decline, so "busy" here does not mean the line was engaged.
+        The softphone shows a declined notice, releases resources, and stays
+        registered for the next call.
+ 13224  Invalid phone number returned by a carrier; the destination is
+        unroutable, not the softphone.
+ 53000  WebSocket closed abnormally (1006) - normal when Android backgrounds
+        Chrome. Recoverable without dropping the call UI.
+ 53001  Signaling closed; recoverable.
+ 20404  Twilio resource not found - usually a number released in the console
+        while still active in the DB; the API marks it inactive and logs
+        number.twilio_missing.
+
+ SIP-CODE OUTCOME NOTICES
+   The client translates a call's stored SIP/error code into plain language
+   instead of showing a raw SDK error: 603 / 600 / 604 (decline family),
+   486 (busy), 480 (unavailable), 404 (no such number), 13224 (unroutable).
+   A confirmed outcome backed by the status callback is shown as a notice; an
+   unconfirmed generic error keeps its details and never claims that the TwiML
+   is misconfigured. This is what stops "31005" from being read as "the outbound
+   URL is broken".
+
+ SYMPTOM -> CAUSE TABLE
+
+ No incoming calls at all          Number's Voice URL wrong, or
+                                  voiceApplicationSid set (application
+                                  overrides URL), or blocked in
+                                  inbound-block.ts. Run twilio-sync verify.
+ Call rings nowhere in browser     Device not registered (check the status
+                                  pill), identity mismatch, or the browser
+                                  blocked mic. /api/health/twilio covers the
+                                  API side.
+ Call connects but no audio        Mic permission, wrong input device, or the
+                                  edge is far away; check the call-quality
+                                  panel and remember Chrome-on-Android
+                                  synthetic inputs.
+ Outbound immediately rejected     Intent expired (>5 min), consumed by another
+                                  CallSid, or identity/number mismatch. Every
+                                  rejection is a WebhookEvent
+                                  voice.outbound.rejected with a reason.
+ Recording missing                 Browser could not record and Twilio was not
+                                  asked; or the recording was under 90 s; or
+                                  "No R2" was on.
+ Recording 404s after a while      The archiver moved it to R2 and deleted the
+                                  Twilio copy; playback falls back to R2
+                                  automatically. If both are gone the file was
+                                  deleted by hand.
+ Voicemail never plays             Row not COMPLETED or duration < 1 s;
+                                  transcription/archiver still working.
+ Push never arrives                VAPID unset/invalid, permission denied, iOS
+                                  app not installed to Home Screen, or the
+                                  subscription was dropped (404/410 clears it
+                                  server-side).
+ Decline from the notification fails  Action token expired (2 min) or
+                                  JWT_SECRET rotated.
+
+
+================================================================================
+ 20. DOCUMENTED-VS-IMPLEMENTED DIVERGENCES AND KNOWN DEBT
+================================================================================
+
+ These are real mismatches found while writing this document. Treat the code as
+ authoritative and fix the prose (or the code) deliberately.
+
+ 1. docs/ARCHITECTURE.md still describes a per-number identity
+    "user_<userId>_number_<numberId>". Code: ONE identity per user,
+    "user_<userId>" (TwilioService.voiceIdentity). The step-by-step outbound
+    description there is otherwise accurate.
+
+ 2. docs/INBOUND_CALL_POLICY.md describes Record call as a per-number Twilio
+    switch using tags.recordInboundCalls, defaulting off. Code now defaults
+    browser recording ON via tags.recordInboundInBrowser, and Twilio records
+    only as a fallback. inbound-policy.ts --apply still writes the old
+    recordInboundCalls tag, which is inert.
+
+ 3. The same doc says dial-complete returns Reject without voicemail for every
+    number - true for console numbers, but voice-app users intentionally get
+    voicemail, screening and linked phones.
+
+ 4. README.md says Postgres is Neon and lists docs such as MANUAL_TWILIO_CHECKLIST
+    as current gates. Production DATABASE_URL is a Supabase pooler in schema
+    "pstn"; Neon survives only as a documented fallback. Several Phase-4..10
+    markdown files at the repo root are historical and describe a system that no
+    longer exists (e.g. per-number Twilio voicemail).
+
+ 5. Two inbound implementations coexist: VoiceWebhookService.handleInbound (the
+    original browser-only flow) and VoiceAppCallsService.inboundTwiml (the phone
+    app). The branch is by user experience, so both must be kept working.
+
+ 6. /webhooks/twilio/voice/dial-complete and /voicemail are legacy aliases kept
+    alive for calls already ringing at deploy time; they now refuse to create
+    recordings. Do not document them as a voicemail feature.
+
+ 7. VoiceService.getDeviceConfig is served behind JwtAuthGuard although it
+    carries no per-user data; it is only reachable after login. Minor coupling
+    if the device config is ever needed pre-auth.
+
+ 8. Recording policy is split across three places (PhoneNumber.tags, the Dial
+    page toggle, and "No R2"), which makes "was this call recorded?" a
+    multi-source question. CallRecording rows are the only reliable answer.
+
+ 9. The outbound intent table grows by one row per call and is only pruned for
+    rows older than 24 h, every 30 min. That is fine at this volume but is an
+    unbounded write path per authenticated user.
+
+ 10. Twilio docs describe <Reject reason="busy"> as no charge for the inbound
+    leg in most cases; the code comment in inbound-block.ts warns Twilio still
+    bills an incoming text even when dropped here. Confirm billing on the
+    Twilio console rather than trusting either comment.
+
+ 11. Root-level scratch files (codex.txt, decide.md, THEREPORT.md, *.csv, cookie
+    jars, call-*.webm) are not infrastructure and should not be treated as
+    documentation. One .webm contains a real callee's voice.
+
+ 12. TWO RINGBACK GENERATORS. lib/outbound-ringback.ts (driven from the call
+    listener once the intent is prepared) and voice/lib/ringtone.ts
+    startRingback() (driven by the voice app's call-manager when
+    connectionState === 'ringing') are independent. In the voice app both can be
+    audible at once. One of them should be retired.
+
+ 13. VITE_REPEAT_DIAL_WARNING_ENABLED is parsed into the client env object but
+    nothing reads it, so the "already dialed this number" warning cannot be
+    switched off without a code change.
+
+ 14. The console still ships its own incoming-call UI (components/
+    incoming-call-popup.tsx, mounted in app-layout.tsx) alongside the voice
+    app's full-screen call screen. They never run for the same account because
+    of the experience split, but both must be kept working and both are easy to
+    forget when the call UX changes.
+
+ 15. VOICEMAIL TRANSCRIPTION IS A DEAD SETTING. VoiceSettings.voicemailTranscribe
+    is stored and surfaced, and CallRecording.transcript/transcriptStatus are
+    mapped to the client, but no code produces a transcript. Either remove the
+    switch or wire a provider to it.
+
+ 16. THE EVENT CONTRACT HAS DEAD NAMES. client.presence, voice.device.ready and
+    voice.device.unavailable are declared in packages/shared and used nowhere;
+    device liveness actually runs over a 60 s REST check-in.
+
+ 17. TWO PWA MANIFESTS WITH DIFFERENT SCOPES. /voice.webmanifest declares
+    scope "/" while the service worker registers with scope "/voice/". It works,
+    but anyone tightening either scope must do both or installs and
+    notifications disagree about what the app owns.
+
+ 18. CSP IS A HARD DEPENDENCY OF THE VOICE PATH. public/_headers must list the
+    API, the WebSocket host and Twilio's media/CDN hosts. Adding an origin
+    without editing it produces a production-only failure that looks like a
+    Twilio fault.
+
+
+================================================================================
+ 21. LIMITS, QUOTAS AND COST SHAPE
+================================================================================
+
+ OUR HARD-CODED LIMITS
+   Voice token TTL                       3600 s (nbf -300 s)
+   Outbound intent TTL                   5 min
+   Outbound intent cleanup               24 h, every 30 min
+   Dial time limit (outbound)            3600 s
+   Dial time limit (voice-app inbound)   14400 s (Twilio's own max)
+   Console inbound ring timeout          30 s
+   Voice-app ring timeout                VoiceSettings.ringSeconds (25 s)
+   Screening gather timeout              8 s, 1 digit
+   Voicemail max length                  180 s, timeout 5 s, # to finish
+   Linked phones per user                6
+   Linked phone verification             2-digit code, 10 min TTL, 3 attempts
+   Greeting upload                       1.5 MB, RIFF/WAVE only, 60 s max
+   Browser recording upload              64 MB
+   Browser recording min upload          90 s
+   Unuploaded browser audio retention    14 days
+   Recordings archive attempts           5
+   Recording settle time before archive  10 min
+   Redis webhook dedupe TTL              24 h
+   Caller-ID validity cache              60 s
+   Answer-intent window (push -> ring)   25 s
+   Push action token TTL                 2 min
+
+ COST SHAPE (Twilio side; verify against current pricing)
+   - Number rental per month, per line.
+   - Inbound minutes: billed once answered. Rejecting a call (Reject reason
+     busy) is the cheapest possible outcome and is the deliberate policy for
+     console numbers - see docs/INBOUND_CALL_POLICY.md and the caveat in
+     section 20.10.
+   - Outbound minutes: both legs are billed, plus per-minute recording when
+     Twilio records.
+   - Recording storage at Twilio is finite/free-tier; the archiver exists
+     specifically to move audio to R2 and delete the Twilio copy, so Twilio
+     storage never fills.
+   - Browser recording costs nothing at Twilio; R2 storage and egress are
+     negligible at this volume.
+   - Web Push costs nothing (browser vendor endpoints).
+   - The recurring fixed cost is: numbers + Fly machine (1 x 512 MB shared CPU
+     always running) + Supabase + Upstash + R2.
+
+
+================================================================================
+ 22. GLOSSARY
+================================================================================
+
+ Access Token      Twilio JWT that lets a browser register a Voice Device.
+ answerOnBridge    <Dial> flag: the callee's leg is answered only on pickup, so
+                   the caller keeps hearing ringback instead of silence.
+ edge              Twilio media/signaling point of presence nearest the caller.
+ HandledBy         voice-app bookkeeping for who took an incoming call.
+ Identity          "user_<id>"; one per user, all their numbers ring it.
+ Intent            OutboundCallIntent: a 5-minute, single-use authorisation for
+                   one specific outbound call.
+ Linked phone      ForwardingNumber: a verified external phone that rings for
+                   the user's calls, optionally screened.
+ PWA               the voice app installed to a home screen (voice.webmanifest).
+ Ring-here         API call that makes a call ring a device again after a push
+                   notification opened the app.
+ Screen/screening  Asking a linked phone "press 1 to answer" before the caller
+                   is connected, so that phone's own voicemail cannot take it.
+ Settle            The 10 minutes a Twilio recording must sit untouched before
+                   the archiver copies it to R2.
+ TwiML App         Twilio application that receives Device.connect() as the
+                   outbound Voice URL.
+ Voice app         The phone-shaped PWA for User.experience = 'voice'.
+ WebhookEvent      Durable, unique-per-callback ledger used for idempotency.
+
+================================================================================
+ End of document. Keep this file in sync with the code: if a section's
+ [bracketed path] no longer contains what is described, update the section in
+ the same change.
+================================================================================

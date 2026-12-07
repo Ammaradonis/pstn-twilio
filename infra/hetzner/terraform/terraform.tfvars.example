@@ -1,0 +1,37 @@
+# Template. Copy to terraform.tfvars and edit. This file is git-ignored.
+#
+# There is no secret in this file: the Hetzner token comes from HCLOUD_TOKEN (or
+# TF_VAR_hcloud_token) so it never lands on disk in the repository.
+
+project_name = "pstn-softphone"
+
+# nbg1 (Nuremberg) is the only German location that carries CPX22 and larger plus every
+# CCX type. fsn1 only has CPX02/CPX12; hel1 is Helsinki, not Germany.
+location = "nbg1"
+
+# Verified initial-production recommendation. CCX23 is the growth step.
+server_type = "cpx32"
+
+image = "debian-12"
+
+# Names of keys already registered in the Hetzner project.
+ssh_key_names = []
+
+# REQUIRED. Replace with your administrator VPN's egress CIDR or a single fixed address.
+# The variable's validation rejects 0.0.0.0/0, but an over-broad /8 is just as bad.
+admin_cidrs = ["203.0.113.10/32"]
+
+# Leave empty until BulkVS's current signalling sources are confirmed from the portal.
+# While this is empty, port 5060 is closed and FreeSWITCH's carrier ACL denies
+# everything — which is the correct state before the trunk is verified.
+carrier_cidrs = []
+
+volume_size_gb = 200
+
+enable_backups     = true
+create_floating_ip = true
+
+# Keep false until IPv6 media has been verified end-to-end with the carrier. FreeSWITCH's
+# ICE agent advertises IPv6 host candidates when the host has a global IPv6 address, and a
+# carrier that cannot route it will receive an unreachable preferred candidate.
+enable_ipv6 = false

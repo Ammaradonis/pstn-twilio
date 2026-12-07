@@ -4,6 +4,8 @@
 
 import { useSyncExternalStore } from 'react';
 
+import { iosModelFromDesktopUa } from '../../lib/desktop-site';
+
 import type { RingtoneId } from './ringtone';
 
 const DEVICE_ID_KEY = 'voice.deviceId';
@@ -43,38 +45,8 @@ type NavigatorWithUaData = Navigator & {
   standalone?: boolean;
 };
 
-type IosModel = 'iPhone' | 'iPad';
-
-// The shortest side of an iPhone is 320–440 CSS pixels; the iPad mini starts at
-// 744. Only needed when Safari's desktop-website mode hides the model.
-const IPHONE_MAX_SHORT_SIDE = 500;
-
-function screenShortSide(): number {
-  try {
-    const screen = typeof window === 'undefined' ? undefined : window.screen;
-    const width = screen?.width ?? 0;
-    const height = screen?.height ?? 0;
-    if (!width || !height) return 0;
-    return Math.min(width, height);
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Safari's "Request Desktop Website" replaces the iPhone/iPad user agent with a
- * Mac's. An iOS device still reports up to five touch points where a Mac
- * reports none, so touch support is what gives it away; the screen size then
- * separates an iPhone from an iPad.
- */
-function iosModelFromDesktopUa(nav: NavigatorWithUaData): IosModel | null {
-  if (!/Macintosh|Mac OS X/.test(nav.userAgent)) return null;
-  const touch = (nav.maxTouchPoints ?? 0) > 1 || nav.userAgentData?.mobile === true;
-  if (!touch) return null;
-  const shortSide = screenShortSide();
-  if (shortSide > 0 && shortSide <= IPHONE_MAX_SHORT_SIDE) return 'iPhone';
-  return 'iPad';
-}
+// Safari's "Request Desktop Website" replaces the iPhone/iPad user agent with a
+// Mac's; iosModelFromDesktopUa sees through it (touch points + screen size).
 
 /** True when an iPhone or iPad is showing the desktop website (UA says Macintosh). */
 export function isDesktopSiteMode(): boolean {

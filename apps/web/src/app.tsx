@@ -24,6 +24,11 @@ import { VoicemailDropPage } from './pages/voicemail-drop';
 
 // Only voice app accounts download the voice app.
 const VoiceApp = lazy(() => import('./voice/voice-app').then((m) => ({ default: m.VoiceApp })));
+// The independent FreeSWITCH + BulkVS portal. Code-split for the same reason: a
+// console-only account never downloads the SIP runtime.
+const SoftphoneApp = lazy(() =>
+  import('./softphone/softphone-app').then((m) => ({ default: m.SoftphoneApp })),
+);
 
 export function App() {
   return (
@@ -36,6 +41,16 @@ export function App() {
           element={
             <Suspense fallback={<div className="min-h-screen bg-white" />}>
               <VoiceApp />
+            </Suspense>
+          }
+        />
+        {/* Its own area, outside AppLayout and outside /voice. Access is gated by
+            User.softphoneAccess on the server; the router only decides where to render. */}
+        <Route
+          path="/softphone/*"
+          element={
+            <Suspense fallback={<div className="min-h-screen bg-white" />}>
+              <SoftphoneApp />
             </Suspense>
           }
         />

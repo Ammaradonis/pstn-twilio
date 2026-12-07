@@ -115,6 +115,13 @@ test('an iPhone asking for the desktop website keeps its identity and notificati
 
   await page.goto('/voice/settings');
 
+  // Safari keeps honouring width=device-width in desktop mode, so the page has
+  // to ask for the 980 px desktop layout itself.
+  await expect(page.locator('meta[name="viewport"]')).toHaveAttribute(
+    'content',
+    'width=980, viewport-fit=cover',
+  );
+
   // The device the API is told about is the iPhone the user is holding, not an
   // iPad or a Mac that the desktop user agent imitates.
   await expect.poll(() => checkIns.length, { timeout: 15_000 }).toBeGreaterThan(0);

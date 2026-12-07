@@ -1,0 +1,26 @@
+[Unit]
+Description=FreeSWITCH softphone bridge
+After=network-online.target freeswitch.service
+Wants=freeswitch.service
+
+[Service]
+Type=simple
+User=fs-agent
+Group=fs-agent
+EnvironmentFile=/etc/fs-agent.env
+WorkingDirectory=/opt/fs-agent
+ExecStart=/usr/bin/node /opt/fs-agent/dist/main.js
+Restart=always
+RestartSec=5
+# The bridge holds no inbound port and needs no privileges.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ spool_mount }}/spool/recordings
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

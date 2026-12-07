@@ -19,6 +19,9 @@ import { RecordingsModule } from './recordings/recordings.module';
 import { RedisModule } from './redis/redis.module';
 import { SheetsModule } from './sheets/sheets.module';
 import { SmsCampaignModule } from './sms-campaign/sms-campaign.module';
+// The independent FreeSWITCH + BulkVS platform (/softphone/*). Additive: it shares
+// Prisma, Redis, Audit, Recordings and Realtime, and never imports TwilioModule.
+import { SoftphoneModule } from './softphone/softphone.module';
 import { TwilioModule } from './twilio/twilio.module';
 import { VoiceModule } from './voice/voice.module';
 import { VoiceAppModule } from './voice-app/voice-app.module';
@@ -52,6 +55,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     VoiceAppModule,
     VoicemailDropModule,
     SmsCampaignModule,
+    SoftphoneModule,
   ],
 })
 export class AppModule implements NestModule {

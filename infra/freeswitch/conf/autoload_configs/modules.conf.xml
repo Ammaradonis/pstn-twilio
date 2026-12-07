@@ -1,0 +1,71 @@
+<!--
+  Module load list.
+
+  Deliberately minimal, and every entry was checked against FreeSWITCH 1.11.4. Several
+  modules the original requirements document assumed do NOT exist, and loading them would
+  fail the boot:
+
+    mod_g711   — G.711 (PCMU/PCMA) is in the core. There is no such module.
+    mod_pcm    — does not exist.
+    mod_dtmf   — RFC 4733 telephone-events are in the core.
+    mod_tls    — SIP TLS is inside mod_sofia.
+    mod_dtls   — DTLS-SRTP is in the core (switch_rtp + libsrtp).
+
+  Conversely `mod_xml_curl` is essential and easy to forget: it is what lets the API own SIP
+  credentials so nothing has to be written to this filesystem.
+
+  Modules deliberately NOT loaded, and why:
+
+    mod_xml_cdr  — unused (CDRs arrive over the Event Socket via the bridge). Its error spool
+                   has no retention bound, so a dead delivery target grows a file per leg
+                   forever. Not loading it removes that failure mode entirely rather than
+                   needing a reaper.
+    mod_httapi   — unused.
+    mod_curl     — the dialplan does not call curl(); mod_xml_curl is a separate module.
+    mod_shout    — MP3 is not used. Recordings are WAV, served by mod_sndfile.
+    mod_hash     — unused.
+    mod_loopback / mod_valet_parking — unused (no call parking, no loopback bridging).
+    mod_verto / mod_rtc — SIP over WSS is served by mod_sofia's own `wss-binding`, so no
+                   Verto profile is needed and none is configured.
+
+  Every module listed here is verified to exist as a built `.so` during the image build, so a
+  missing module fails the build rather than appearing as a silent line at first start.
+-->
+<configuration name="modules.conf" description="Modules">
+  <modules>
+    <!-- Logging -->
+    <load module="mod_console"/>
+    <load module="mod_logfile"/>
+
+    <!-- Core applications -->
+    <load module="mod_commands"/>
+    <load module="mod_dptools"/>
+    <load module="mod_expr"/>
+
+    <!-- The XML dialplan itself. Omitting this leaves every extension inert while SIP still
+         registers, which looks like a dialplan-authoring bug rather than a missing module. -->
+    <load module="mod_dialplan_xml"/>
+    <load module="mod_db"/>
+
+    <!-- Tone, media and file handling: DTMF detection, ringback, WAV recording. -->
+    <load module="mod_spandsp"/>
+    <load module="mod_tone_stream"/>
+    <load module="mod_sndfile"/>
+    <load module="mod_native_file"/>
+    <load module="mod_local_stream"/>
+    <load module="mod_say_en"/>
+
+    <!-- SIP and browser WebRTC. mod_sofia's `wss-binding` serves SIP over WebSocket
+         directly, so no Verto profile is needed and none is configured. -->
+    <load module="mod_sofia"/>
+
+    <!-- Opus, for browsers that prefer it on lossy links. G.711 needs no module. -->
+    <load module="mod_opus"/>
+
+    <!-- Directory served by the API over HTTPS. -->
+    <load module="mod_xml_curl"/>
+
+    <!-- The control plane. Bound to loopback; see event_socket.conf.xml. -->
+    <load module="mod_event_socket"/>
+  </modules>
+</configuration>

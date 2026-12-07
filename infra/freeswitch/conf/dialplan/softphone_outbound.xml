@@ -1,0 +1,121 @@
+<!--
+  The outbound dialplan.
+
+  This is the SECOND of three independent layers that keep this platform NANPA-only and
+  free of toll-fraud reach (see docs/softphone/01-ARCHITECTURE.md AD-3). The first is
+  `packages/shared/src/softphone/dial-policy.ts`, which the API enforces before minting a
+  call intent. The third is the carrier account.
+
+  Extension order is a security property, not a style choice:
+
+    1. `emergency_refusal` — matches first, always, and never bridges.
+    2. `premium_rate_refusal` — before any pattern that could accept it.
+    3. `softphone_outbound` — an anchored NANPA pattern with no wildcard fallback.
+
+  There is deliberately **no** `^(\d+)$` anywhere in this file. A permissive pattern is
+  how a stolen device credential turns into a five-figure bill.
+-->
+<include>
+  <context name="softphone-internal">
+
+    <!--
+      1. Emergency numbers.
+
+      These are answered and refused. They are never bridged, because there is no
+      compliant emergency route on this platform: BulkVS E911 is a US/Canada service
+      with a registered dispatchable location, and this line has neither a US address
+      nor a route to Austria's emergency services.
+
+      This rule exists so that even a direct INVITE from a stolen credential cannot
+      push an emergency number to the carrier.
+
+      NOTE on the rejection tone: it is a generated `tone_stream`, not a `playback` of an
+      `ivr/*.wav`. FreeSWITCH's sound files live in a separate `sounds/` tree that a
+      minimal install does not include, so a `playback` of a missing file fails silently
+      and the caller hears nothing before the hangup. A generated tone has no dependency.
+    -->
+    <extension name="emergency_refusal" continue="false">
+      <condition field="destination_number" expression="^(112|911|922|933|110|122|133|144|999|000|111|\+1(911|922|933)|\+\d{1,3}(112|911))$">
+        <action application="answer"/>
+        <action application="sleep" data="200"/>
+        <action application="playback" data="tone_stream://%(400,200,425,480);loops=2"/>
+        <action application="hangup" data="CALL_REJECTED"/>
+      </condition>
+    </extension>
+
+    <!--
+      2. Premium rate. `900` is the interstate premium code; `976` is the legacy
+      regional one. Refused before the outbound pattern can see them.
+    -->
+    <extension name="premium_rate_refusal" continue="false">
+      <condition field="destination_number" expression="^(\+?1)?(900|976)\d{7}$">
+        <action application="answer"/>
+        <action application="sleep" data="200"/>
+        <action application="playback" data="tone_stream://%(400,200,425,480);loops=2"/>
+        <action application="hangup" data="CALL_REJECTED"/>
+      </condition>
+    </extension>
+
+    <!--
+      3. Outbound to the carrier.
+
+      Accepts `12125550199`, `+12125550199` or `2125550199` — the three forms BulkVS
+      documents — and nothing else. The pattern requires a valid NANPA NXX so a short
+      code, a service code or a partial number cannot slip through.
+
+      Every variable set here is load-bearing:
+        * effective_caller_id_number  from the intent, never from the browser
+        * sip_hangup_disposition      so a refused call is distinguishable from a busy one
+        * media_timeout (MILLISECONDS) so a silent-but-live call is not killed at 30 s
+        * RECORD_STEREO (exact case, before record_session) for a two-channel WAV
+    -->
+    <extension name="softphone_outbound" continue="false">
+      <condition field="destination_number" expression="^\+?1?([2-9]\d{2}[2-9]\d{6})$">
+        <!-- The owning DID, supplied by the API through the intent. If it is missing the
+             call is refused rather than placed with a wrong caller ID. -->
+        <action application="set" data="softphone_caller_id=${sip_h_X-Softphone-CallerId}"/>
+        <action application="set" data="softphone_intent_id=${sip_h_X-Softphone-Intent}"/>
+        <action application="set" data="softphone_device_id=${sip_h_X-Softphone-Device}"/>
+
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="set" data="continue_on_fail=true"/>
+        <action application="set" data="ignore_early_media=ring_ready"/>
+        <action application="set" data="call_timeout=$${outbound_answer_timeout}"/>
+        <action application="set" data="bridge_answer_timeout=$${outbound_answer_timeout}"/>
+        <!-- Hard ceiling, independent of session timers and of the carrier. -->
+        <action application="set" data="execute_on_answer=sched_hangup +$${max_call_minutes}m ALLOTTED_TIMEOUT"/>
+        <!-- MILLISECONDS. 30 s of silence is not a conversation. -->
+        <action application="set" data="media_timeout=30000"/>
+        <action application="set" data="media_hold_timeout=1800000"/>
+        <action application="set" data="inherit_codec=true"/>
+
+        <!-- A caller ID that is not a number we own is refused, not spoofed. -->
+        <action application="execif" data="!${softphone_caller_id}hangup(503)"/>
+
+        <action application="set" data="effective_caller_id_number=${softphone_caller_id}"/>
+        <action application="set" data="effective_caller_id_name=Softphone"/>
+        <!-- Presented as the RFC 3325 header as well, so a carrier that reads it rather
+             than From gets the same number. BulkVS does not document PAI, so this is a
+             belt, not a requirement. -->
+        <action application="set" data="sip_h_P-Asserted-Identity=&lt;sip:${softphone_caller_id}@$${carrier_sip_domain}&gt;"/>
+
+        <action application="set" data="record_stereo=true"/>
+        <action application="set" data="record_path=$${recordings_spool}"/>
+        <action application="set" data="record_name=${uuid}.wav"/>
+        <action application="set" data="record_min_sec=$${record_min_sec}"/>
+
+        <action application="bridge" data="sofia/gateway/$${carrier_gateway_name}/1$1"/>
+      </condition>
+    </extension>
+
+    <!-- Anything that reaches here is not a permitted destination. -->
+    <extension name="softphone_outbound_refusal" continue="false">
+      <condition field="destination_number" expression="^(.*)$">
+        <action application="answer"/>
+        <action application="sleep" data="200"/>
+        <action application="playback" data="tone_stream://%(400,200,425,480);loops=2"/>
+        <action application="hangup" data="CALL_REJECTED"/>
+      </condition>
+    </extension>
+  </context>
+</include>

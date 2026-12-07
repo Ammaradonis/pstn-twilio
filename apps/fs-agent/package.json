@@ -1,0 +1,24 @@
+{
+  "name": "@pstn-twilio/fs-agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "FreeSWITCH Event Socket bridge: reports call events and CDRs to the pstn-twilio API and executes its call-control commands.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "dev": "tsc -p tsconfig.json --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint \"src/**/*.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,68 @@
+<!--
+  The carrier-facing SIP profile.
+
+  ONE PROFILE PER FILE — see internal.xml for why.
+
+  `auth-calls=false` because BulkVS authenticates an IP trunk by source address, not by
+  digest. That makes `apply-inbound-acl=trusted-carriers` the ONLY thing between the
+  internet and free international dialling, so all three of these are required together:
+  this ACL, the dialplan's anchored NANPA pattern, and the carrier account's own lock.
+
+  An empty `trusted-carriers` (four RFC 5737 placeholder nodes) resolves to deny-all, which
+  is the correct pre-verification state.
+-->
+    <profile name="external">
+      <settings>
+        <param name="context" value="softphone-carrier"/>
+        <param name="dialplan" value="XML"/>
+        <param name="sip-port" value="5060"/>
+        <param name="sip-ip" value="$${local_ip_v4}"/>
+        <param name="rtp-ip" value="$${local_ip_v4}"/>
+        <param name="ext-sip-ip" value="$${public_ip}"/>
+        <param name="ext-rtp-ip" value="$${public_ip}"/>
+        <param name="rtp-start-port" value="$${rtp_start_port}"/>
+        <param name="rtp-end-port" value="$${rtp_end_port}"/>
+
+        <param name="auth-calls" value="false"/>
+        <param name="apply-inbound-acl" value="trusted-carriers"/>
+        <param name="accept-blind-reg" value="false"/>
+        <param name="accept-blind-auth" value="false"/>
+        <param name="inbound-late-negotiation" value="false"/>
+        <param name="inbound-zrtp-passthru" value="false"/>
+        <param name="apply-candidate-acl" value="wan.auto"/>
+
+        <param name="enable-timer" value="true"/>
+        <param name="session-timeout" value="$${session_timeout_sec}"/>
+        <param name="rtp-timeout-sec" value="$${rtp_timeout_sec}"/>
+        <param name="rtp-hold-timeout-sec" value="$${rtp_hold_timeout_sec}"/>
+
+        <!-- G.711u only: BulkVS documents G.711u and G.729a. Opus is not offered to the
+             carrier, because an offer it cannot answer would be rejected. -->
+        <param name="inbound-codec-prefs" value="PCMU"/>
+        <param name="outbound-codec-prefs" value="PCMU"/>
+        <param name="inherit-codec" value="true"/>
+        <param name="dtmf-type" value="rfc2833"/>
+
+        <!-- BulkVS sends from several geo-redundant SBCs, so the gateway must not be
+             pinned to a single far-end host. -->
+        <param name="NDLB-connectile-dysfunction" value="true"/>
+        <param name="sip-force-contact" value="NDLB-connectile-dysfunction"/>
+        <param name="log-level" value="warn"/>
+        <param name="manage-presence" value="false"/>
+      </settings>
+      <gateways>
+        <gateway name="$${carrier_gateway_name}">
+          <param name="proxy" value="$${carrier_sip_domain}"/>
+          <param name="register" value="false"/>
+          <param name="port" value="$${carrier_sip_port}"/>
+          <param name="transport" value="$${carrier_sip_transport}"/>
+          <param name="realm" value="$${carrier_sip_domain}"/>
+          <!-- Caller ID is set per call from the owning DID; the gateway must not
+               hardcode one. -->
+          <param name="caller-id-in-from" value="true"/>
+          <param name="extension" value="auto_to_user"/>
+          <param name="retry-seconds" value="30"/>
+          <param name="ping" value="30"/>
+        </gateway>
+      </gateways>
+    </profile>

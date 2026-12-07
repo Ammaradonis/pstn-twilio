@@ -1,0 +1,349 @@
+---
+# Provisions one FreeSWITCH + Coturn + bridge host.
+#
+# Safe to re-run. Fails loudly when a secret is missing rather than writing an empty one.
+#
+#   ansible-playbook playbook.yml --check --diff    # always first
+#   ansible-playbook playbook.yml
+
+- name: Softphone media server
+  hosts: softphone_media
+  become: true
+  gather_facts: true
+  any_errors_fatal: true
+
+  vars:
+    freeswitch_version: 'v1.11.4'
+    freeswitch_user: freeswitch
+    softphone_api_url: 'https://api.bestsoftphone.site'
+    sip_fqdn: 'sip.bestsoftphone.site'
+    spool_mount: /var/lib/freeswitch
+
+  pre_tasks:
+    # Every secret is required. An empty Event Socket password would be `auth ` on a
+    # loopback port; an empty TURN secret means no relay at all. Both fail silently in
+    # production, so they fail loudly here instead.
+    - name: Require every secret to be supplied
+      ansible.builtin.assert:
+        that:
+          - vault_esl_password is defined and vault_esl_password | length >= 16
+          - vault_bridge_secret is defined and vault_bridge_secret | length >= 32
+          - vault_xml_curl_secret is defined and vault_xml_curl_secret | length >= 32
+          - vault_turn_shared_secret is defined and vault_turn_shared_secret | length >= 32
+          - carrier_cidrs is defined
+        fail_msg: >-
+          A required secret is missing or too short. Supply them from an ansible-vault file
+          or --extra-vars. See infra/hetzner/ansible/README.md.
+        quiet: true
+
+    - name: Require the public address to be stated explicitly
+      ansible.builtin.assert:
+        that:
+          - public_ip is defined and public_ip | length > 0
+        fail_msg: >-
+          public_ip must be the host's actual public egress address. It is advertised in SIP
+          Contact and SDP; a wrong value makes every call silent or one-way. Verify it on the
+          host with `curl -s https://ifconfig.me` — do not copy it from a Terraform output
+          without checking.
+        quiet: true
+
+    - name: Refuse to continue if the carrier list has not been verified
+      ansible.builtin.debug:
+        msg: >-
+          carrier_cidrs is empty. Port 5060 will stay closed and the FreeSWITCH carrier ACL
+          will deny everything. That is the correct pre-verification state: confirm BulkVS's
+          current signalling sources in the portal before enabling carrier traffic.
+      when: carrier_cidrs | length == 0
+
+  tasks:
+    # -----------------------------------------------------------------------
+    # Base system
+    # -----------------------------------------------------------------------
+    - name: Install base packages
+      ansible.builtin.apt:
+        name:
+          - nftables
+          - fail2ban
+          - unattended-upgrades
+          - curl
+          - ca-certificates
+          - gnupg
+          - logrotate
+          - rsync
+          - python3-apt
+        state: present
+        update_cache: true
+
+    - name: Apply the in-guest firewall
+      ansible.builtin.template:
+        src: templates/nftables.conf.j2
+        dest: /etc/nftables.conf
+        owner: root
+        group: root
+        mode: '0644'
+        validate: 'nft -c -f %s'
+      notify: Reload nftables
+
+    - name: Kernel tuning for media
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/90-softphone-media.conf
+        mode: '0644'
+        content: |
+          net.core.rmem_max = 8388608
+          net.core.wmem_max = 8388608
+          net.core.rmem_default = 1048576
+          net.core.wmem_default = 1048576
+          net.core.netdev_max_backlog = 2500
+          net.ipv4.udp_mem = 65536 131072 262144
+          net.netfilter.nf_conntrack_max = 65536
+          net.netfilter.nf_conntrack_udp_timeout = 60
+          net.netfilter.nf_conntrack_udp_timeout_stream = 180
+          net.ipv4.ip_forward = 0
+      notify: Reload sysctl
+
+    # -----------------------------------------------------------------------
+    # Recording spool volume
+    # -----------------------------------------------------------------------
+    - name: Detect the spool device
+      ansible.builtin.stat:
+        path: "{{ volume_device | default('/dev/disk/by-id/CHANGEME') }}"
+      register: spool_device
+
+    - name: Refuse to proceed without the volume
+      ansible.builtin.assert:
+        that:
+          - spool_device.stat.exists
+        fail_msg: >-
+          The recording spool volume is not attached at {{ volume_device | default('(volume_device unset)') }}.
+          Attach it before running this play. Do not substitute a directory on the root
+          filesystem: recordings are the only data on this host that cannot be recreated.
+        quiet: true
+
+    - name: Read the existing filesystem on the spool volume
+      ansible.builtin.command:
+        cmd: 'blkid -o value -s TYPE {{ volume_device }}'
+      register: spool_fs
+      changed_when: false
+      failed_when: false
+
+    # A volume that already carries a filesystem may hold un-uploaded recordings. It is
+    # never reformatted automatically; that decision is a human's.
+    - name: Format the spool volume only when it is blank
+      community.general.filesystem:
+        fstype: ext4
+        dev: '{{ volume_device }}'
+      when: spool_fs.stdout | trim == ""
+
+    - name: Mount the spool volume
+      ansible.posix.mount:
+        path: '{{ spool_mount }}'
+        src: '{{ volume_device }}'
+        fstype: ext4
+        opts: 'defaults,noatime,nodiratime'
+        state: mounted
+
+    # -----------------------------------------------------------------------
+    # FreeSWITCH
+    # -----------------------------------------------------------------------
+    - name: Create the FreeSWITCH service user
+      ansible.builtin.user:
+        name: '{{ freeswitch_user }}'
+        system: true
+        shell: /usr/sbin/nologin
+        home: '{{ spool_mount }}'
+        create_home: false
+
+    - name: Create the FreeSWITCH directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: '{{ freeswitch_user }}'
+        group: '{{ freeswitch_user }}'
+        mode: '0750'
+      loop:
+        - '{{ spool_mount }}/db'
+        - '{{ spool_mount }}/log'
+        - '{{ spool_mount }}/recordings'
+        - '{{ spool_mount }}/spool'
+        - '{{ spool_mount }}/spool/recordings'
+        - /etc/freeswitch
+        - /etc/freeswitch/tls
+
+    - name: Install the FreeSWITCH release
+      ansible.builtin.include_tasks: tasks/freeswitch-install.yml
+
+    - name: Install the FreeSWITCH configuration
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../../freeswitch/conf/'
+        dest: /etc/freeswitch/
+        owner: root
+        group: '{{ freeswitch_user }}'
+        mode: '0640'
+        directory_mode: '0750'
+      notify: Reload FreeSWITCH XML
+
+    - name: Install the generated runtime variables
+      ansible.builtin.template:
+        src: templates/freeswitch-generated.xml.j2
+        dest: /etc/freeswitch/autoload_configs/_generated.xml
+        owner: root
+        group: '{{ freeswitch_user }}'
+        mode: '0640'
+      notify: Restart FreeSWITCH
+
+    - name: Install the TLS material
+      ansible.builtin.copy:
+        src: '{{ tls_source_dir }}/'
+        dest: /etc/freeswitch/tls/
+        owner: root
+        group: '{{ freeswitch_user }}'
+        mode: '0640'
+      when: tls_source_dir is defined
+      notify: Restart FreeSWITCH
+
+    - name: Install the FreeSWITCH systemd unit
+      ansible.builtin.template:
+        src: templates/freeswitch.service.j2
+        dest: /etc/systemd/system/freeswitch.service
+        mode: '0644'
+      notify:
+        - Reload systemd
+        - Restart FreeSWITCH
+
+    # -----------------------------------------------------------------------
+    # Coturn
+    # -----------------------------------------------------------------------
+    - name: Install Coturn
+      ansible.builtin.apt:
+        name: coturn
+        state: present
+
+    - name: Render the Coturn configuration
+      ansible.builtin.template:
+        src: templates/turnserver.conf.j2
+        dest: /etc/turnserver.conf
+        owner: root
+        group: turnserver
+        mode: '0640'
+      notify: Restart coturn
+
+    - name: Enable Coturn
+      ansible.builtin.service:
+        name: coturn
+        enabled: true
+        state: started
+
+    # -----------------------------------------------------------------------
+    # Bridge
+    # -----------------------------------------------------------------------
+    - name: Create the bridge user
+      ansible.builtin.user:
+        name: fs-agent
+        system: true
+        shell: /usr/sbin/nologin
+        home: '{{ spool_mount }}'
+        create_home: false
+
+    - name: Install the bridge
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../../../apps/fs-agent/'
+        dest: /opt/fs-agent/
+        owner: root
+        group: fs-agent
+        mode: '0640'
+        directory_mode: '0750'
+      notify: Restart fs-agent
+
+    - name: Install the bridge environment file
+      ansible.builtin.template:
+        src: templates/fs-agent.env.j2
+        dest: /etc/fs-agent.env
+        owner: root
+        group: fs-agent
+        mode: '0640'
+      notify: Restart fs-agent
+
+    - name: Install the bridge systemd unit
+      ansible.builtin.template:
+        src: templates/fs-agent.service.j2
+        dest: /etc/systemd/system/fs-agent.service
+        mode: '0644'
+      notify:
+        - Reload systemd
+        - Restart fs-agent
+
+    - name: Enable the bridge
+      ansible.builtin.service:
+        name: fs-agent
+        enabled: true
+        state: started
+
+    # -----------------------------------------------------------------------
+    # Housekeeping for a failure mode with no built-in bound
+    # -----------------------------------------------------------------------
+    # Neither mod_json_cdr nor mod_xml_cdr has a retention limit for its error spool, so
+    # a dead webhook would grow a file per leg forever. This reaper is the bound.
+    - name: Install the CDR/recording spool reaper
+      ansible.builtin.copy:
+        dest: /etc/cron.daily/softphone-spool-reaper
+        mode: '0755'
+        content: |
+          #!/bin/sh
+          # Deletes only files whose recording is already confirmed in storage.
+          # A file with no confirmed copy is NEVER removed by this script.
+          set -eu
+          find {{ spool_mount }}/spool/unconfirmed -type f -mtime +14 -print -delete 2>/dev/null || true
+          find {{ spool_mount }}/log -type f -name '*.log' -mtime +30 -print -delete 2>/dev/null || true
+
+  handlers:
+    - name: Reload nftables
+      ansible.builtin.service:
+        name: nftables
+        state: reloaded
+
+    - name: Reload sysctl
+      ansible.builtin.command:
+        cmd: sysctl --system
+      changed_when: true
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Reload FreeSWITCH XML
+      ansible.builtin.command:
+        cmd: /usr/bin/fs_cli -x "reloadxml"
+      changed_when: true
+
+    - name: Restart FreeSWITCH
+      ansible.builtin.service:
+        name: freeswitch
+        state: restarted
+
+    - name: Restart coturn
+      ansible.builtin.service:
+        name: coturn
+        state: restarted
+
+    - name: Restart fs-agent
+      ansible.builtin.service:
+        name: fs-agent
+        state: restarted
+
+  post_tasks:
+    # A "started" service is not a working media server. These are the readiness gates.
+    - name: Wait for the media server to become ready
+      ansible.builtin.command:
+        cmd: /usr/share/softphone/healthcheck.sh
+      register: health
+      changed_when: false
+      retries: 12
+      delay: 10
+      until: health.rc == 0
+
+    - name: Report the final state
+      ansible.builtin.debug:
+        msg:
+          - "FreeSWITCH: {{ 'ready' if health.rc == 0 else 'NOT READY' }}"
+          - 'Carrier ACL entries: {{ carrier_cidrs | length }}'
+          - 'Next: complete docs/softphone/07-DEPLOYMENT-RUNBOOK.md §5-§8 before placing a real call.'

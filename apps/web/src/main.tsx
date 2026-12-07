@@ -5,9 +5,14 @@ import { BrowserRouter } from 'react-router-dom';
 
 import { App } from './app';
 import { ErrorBoundary } from './components/error-boundary';
+import { applyDesktopSiteViewport } from './lib/desktop-site';
 import { ToastProvider } from './lib/toast';
 
 import './styles/globals.css';
+
+// Before the first render, so an iPhone that asked for the desktop website
+// never lays the page out at phone width.
+applyDesktopSiteViewport();
 
 const queryClient = new QueryClient({
   defaultOptions: {

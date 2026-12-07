@@ -1,0 +1,106 @@
+import { Body, Controller, Header, Logger, Post, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+
+import { SoftphoneDevicesService } from './softphone-devices.service';
+import { SoftphoneDirectoryGuard } from './softphone-directory.guard';
+import { SoftphoneConfig } from './softphone.config';
+
+/**
+ * The `mod_xml_curl` directory binding.
+ *
+ * FreeSWITCH POSTs here for every REGISTER. The endpoint is not JWT-authenticated
+ * (FreeSWITCH is not a user); it is authenticated by `SoftphoneDirectoryGuard`.
+ *
+ * Every failure path returns an empty `<section/>` with HTTP 200. That is not laziness:
+ * an empty section makes FreeSWITCH **refuse** the registration, which is the correct
+ * answer for an unknown, expired, revoked or unentitled user. Returning a 5xx instead
+ * would make FreeSWITCH retry and turn a clean refusal into a retry storm.
+ */
+@Controller('softphone/directory')
+@UseGuards(SoftphoneDirectoryGuard)
+export class SoftphoneDirectoryController {
+  private readonly logger = new Logger(SoftphoneDirectoryController.name);
+
+  constructor(
+    private readonly devices: SoftphoneDevicesService,
+    private readonly config: SoftphoneConfig,
+  ) {}
+
+  @Post()
+  @Header('Content-Type', 'text/xml; charset=utf-8')
+  @Throttle({ short: { limit: 300, ttl: 60_000 } })
+  async lookup(@Body() body: Record<string, string | undefined>): Promise<string> {
+    const username = body?.['user'] ?? '';
+    const domain = body?.['domain'] ?? '';
+    const action = body?.['action'] ?? '';
+
+    try {
+      if (action && action !== 'sip_auth') {
+        // A dial-string lookup is not used: devices never dial each other, and
+        // answering it would widen what a device credential can reach.
+        return emptySection();
+      }
+      if (!/^sp_[A-Z2-7]{16,24}$/.test(username)) return emptySection();
+      if (domain && domain !== this.config.env.sipDomain && domain !== this.config.env.sipRealm) {
+        return emptySection();
+      }
+
+      const user = await this.devices.findDirectoryUser(username);
+      if (!user) return emptySection();
+
+      await this.devices.recordCredentialUse(username);
+      return directoryXml(user);
+    } catch (error) {
+      this.logger.warn(
+        `Directory lookup failed closed: ${error instanceof Error ? error.message : 'unknown'}`,
+      );
+      return emptySection();
+    }
+  }
+}
+
+function emptySection(): string {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<section name="directory"></section>';
+}
+
+/**
+ * The directory entry for one device.
+ *
+ * Deliberate omissions, each a security property:
+ *   - no `user-context`: the credential cannot reach any dialplan context directly;
+ *   - no `effective-caller-id` or `outbound_caller_id` the device could override;
+ *   - no `vm-password`, `call-group` or `toll_allow`;
+ *   - `$${default_password}` is absent, so vanilla FreeSWITCH's 1000-1019 accounts
+ *     do not exist in this deployment at all.
+ */
+function directoryXml(user: { username: string; a1Hash: string; domain: string }): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<section name="directory">
+  <domain name="${escapeXml(user.domain)}">
+    <params>
+      <param name="dial-string" value="{^^:sip_invite_domain=\${domain_name}:presence_id=\${dialed_user}@\${dialed_domain}}\${sofia_contact(\${domain_name}/\${dialed_user})}"/>
+    </params>
+    <groups>
+      <group name="softphone">
+        <params>
+          <param name="a1-hash" value="${escapeXml(user.a1Hash)}"/>
+        </params>
+        <user id="${escapeXml(user.username)}">
+          <params>
+            <param name="a1-hash" value="${escapeXml(user.a1Hash)}"/>
+          </params>
+        </user>
+      </group>
+    </groups>
+  </domain>
+</section>`;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}

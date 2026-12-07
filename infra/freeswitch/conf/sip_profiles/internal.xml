@@ -1,0 +1,120 @@
+<!--
+  The browser-facing SIP profile: SIP over WSS for WebRTC endpoints.
+
+  ONE PROFILE PER FILE. `autoload_configs/sofia.conf.xml` includes
+  `../sip_profiles/*.xml` inside `<profiles>`, so each file here must have a single
+  `<profile>` root element. Two profiles in one file is not a valid XML document and is
+  rejected by any strict parser — and FreeSWITCH's own tolerant parser then produces an
+  include recursion rather than a clear error.
+
+  Configuration notes:
+  * `wss-binding=:7443` — mod_sofia serves SIP-over-WSS directly. No `ws-binding` is offered:
+    a plaintext WebSocket would put a digest credential on the wire.
+  * `apply-candidate-acl` — if unset, mod_sofia silently drops ICE candidates and the call
+    has one-way audio. Set explicitly.
+  * `rtp-secure-media` is deliberately ABSENT — it selects SDES-SRTP. Browser WebRTC uses
+    DTLS-SRTP, enabled automatically by `a=fingerprint` in the SDP.
+  * `rtp-timeout-sec` / `rtp-hold-timeout-sec` are profile params in SECONDS. The
+    `media_timeout` family are channel variables in MILLISECONDS and live in the dialplan.
+  * `sip-port` is 5070, not 5060: two profiles cannot bind one port, and the carrier
+    profile owns 5060. 5070 is loopback-only diagnostics and is not in the firewall.
+  * No `apply-inbound-acl`: browser addresses are arbitrary consumer/CGNAT space, so an
+    allowlist here is either useless or wrong. Digest auth is the control.
+-->
+    <profile name="internal">
+      <settings>
+        <param name="context" value="softphone-internal"/>
+        <param name="dialplan" value="XML"/>
+        <!--
+          UDP/TCP SIP is bound to 5070, NOT 5060.
+
+          Two sofia profiles cannot both bind the same port, and the carrier-facing
+          profile owns 5060. A second bind fails with "Address already in use" and the
+          profile silently does not start — which on a WebRTC-only deployment looks like
+          "the browser cannot register" rather than "the profile is down".
+
+          5070 is therefore a loopback-only debugging path (sipp, fs_cli diagnostics). It
+          is not in the firewall matrix and is not reachable from the internet.
+        -->
+        <param name="sip-port" value="5070"/>
+        <param name="sip-ip" value="$${local_ip_v4}"/>
+        <param name="rtp-ip" value="$${local_ip_v4}"/>
+        <param name="ext-sip-ip" value="$${public_ip}"/>
+        <param name="ext-rtp-ip" value="$${public_ip}"/>
+        <param name="rtp-start-port" value="$${rtp_start_port}"/>
+        <param name="rtp-end-port" value="$${rtp_end_port}"/>
+
+        <!-- Browser WebRTC signalling over TLS only. -->
+        <param name="wss-binding" value=":7443"/>
+        <param name="tls-cert-dir" value="$${tls_dir}"/>
+        <param name="tls-version" value="tlsv1.2,tlsv1.3"/>
+        <param name="tls-verify-policy" value="none"/>
+
+        <!-- REQUIRED for WebRTC media to work at all. -->
+        <param name="apply-candidate-acl" value="rfc1918.auto,wan.auto"/>
+
+        <!-- Late negotiation keeps an INVITE without SDP from failing before the
+             browser has had a chance to gather its first candidates. -->
+        <param name="inbound-late-negotiation" value="true"/>
+        <param name="inbound-zrtp-passthru" value="true"/>
+        <param name="accept-blind-reg" value="false"/>
+        <param name="accept-blind-auth" value="false"/>
+
+        <!-- Registration. The API sets each credential's expiry; this is the maximum
+             the media server will honour. -->
+        <param name="force-register-domain" value="$${softphone_domain}"/>
+        <param name="force-subscription-domain" value="$${softphone_domain}"/>
+        <param name="force-register-db-domain" value="$${softphone_domain}"/>
+
+        <!-- Session timers in SECONDS: a browser that vanishes mid-call is noticed and
+             the PSTN leg is released, instead of running until the carrier's ceiling. -->
+        <param name="enable-timer" value="true"/>
+        <param name="session-timeout" value="$${session_timeout_sec}"/>
+        <param name="minimum-session-expires" value="120"/>
+
+        <!-- Media inactivity, in SECONDS (profile parameter). Different bounds for an
+             active call and a held one, so a silent-but-live conversation is not
+             killed while a hold that leaked is cleaned up. -->
+        <param name="rtp-timeout-sec" value="$${rtp_timeout_sec}"/>
+        <param name="rtp-hold-timeout-sec" value="$${rtp_hold_timeout_sec}"/>
+
+        <!-- Codecs. PCMU first so the common path never transcodes. -->
+        <param name="inbound-codec-prefs" value="$${global_codec_prefs}"/>
+        <param name="outbound-codec-prefs" value="$${global_codec_prefs}"/>
+        <param name="inherit-codec" value="true"/>
+
+        <!-- DTMF: RFC 4733 out of the box. In-band tone generation is enabled per call
+             only when bridging to a gateway that strips telephone-event. -->
+        <param name="dtmf-type" value="rfc2833"/>
+
+        <param name="hold-music" value="$${hold_music}"/>
+        <param name="manage-presence" value="false"/>
+        <param name="auth-calls" value="true"/>
+        <param name="challenge-realm" value="auto_from"/>
+        <param name="log-level" value="warn"/>
+
+        <!--
+          Deliberately NO `apply-inbound-acl` on this profile.
+
+          Browser endpoints egress from arbitrary consumer, mobile and CGNAT addresses
+          that change on every network switch, so an IP allowlist here can only be either
+          useless (default allow) or wrong (blocks real users). The control that actually
+          authenticates a device is SIP digest against a short-lived per-device credential,
+          plus the firewall rule that admits only 7443.
+        -->
+      </settings>
+    </profile>
+
+    <!--
+      The carrier-facing profile.
+
+      `auth-calls=false` because BulkVS authenticates by source IP (an IP trunk), not by
+      digest. That makes `apply-inbound-acl` the ONLY thing standing between the internet
+      and free international dialling, so:
+
+        * the profile listens on 5060 and is reachable only from the carrier ACL;
+        * the dialplan's destination regex is the second, independent guard;
+        * the BulkVS account is the third.
+
+      All three are required. Any one of them alone is insufficient.
+    -->

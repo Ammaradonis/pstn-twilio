@@ -5,6 +5,11 @@ import type {
   PhoneNumberDto,
   SmsMessageDto,
 } from '../dto/index';
+import type {
+  WsSoftphoneCallEvent,
+  WsSoftphoneDeviceEvent,
+  WsSoftphoneSyncEvent,
+} from '../softphone/index';
 
 export const WS_EVENTS = {
   // server → client
@@ -28,6 +33,15 @@ export const WS_EVENTS = {
   CLIENT_PRESENCE: 'client.presence',
   VOICE_DEVICE_READY: 'voice.device.ready',
   VOICE_DEVICE_UNAVAILABLE: 'voice.device.unavailable',
+
+  // server → client, FreeSWITCH + BulkVS softphone.
+  // A separate namespace on purpose: these never share a name with a Twilio
+  // event, so a listener written for one provider cannot silently receive the
+  // other provider's payloads.
+  SOFTPHONE_DEVICE_STATUS: 'softphone.device.status',
+  SOFTPHONE_CALL_INBOUND: 'softphone.call.inbound',
+  SOFTPHONE_CALL_UPDATED: 'softphone.call.updated',
+  SOFTPHONE_SYNC: 'softphone.sync',
 } as const;
 
 export type WsEvent = (typeof WS_EVENTS)[keyof typeof WS_EVENTS];
@@ -64,4 +78,11 @@ export interface WsSystemHealthEvent {
   status: 'ok' | 'degraded' | 'down';
   changedCheck: string;
   message?: string;
+}
+
+export interface WsSoftphoneEventMap {
+  [WS_EVENTS.SOFTPHONE_DEVICE_STATUS]: WsSoftphoneDeviceEvent;
+  [WS_EVENTS.SOFTPHONE_CALL_INBOUND]: WsSoftphoneCallEvent;
+  [WS_EVENTS.SOFTPHONE_CALL_UPDATED]: WsSoftphoneCallEvent;
+  [WS_EVENTS.SOFTPHONE_SYNC]: WsSoftphoneSyncEvent;
 }

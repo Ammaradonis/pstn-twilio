@@ -1,0 +1,22 @@
+# Copy to inventory.yml (git-ignored) and fill in from `terraform output`.
+#
+# No secret appears in this file: the vault variables are supplied with
+#   ansible-playbook playbook.yml --ask-vault-pass
+# or from an encrypted vars file passed with -e @secrets.vault.yml
+all:
+  children:
+    softphone_media:
+      hosts:
+        media:
+          ansible_host: 203.0.113.10 # primary_ipv4 from terraform output
+          ansible_user: root
+          ansible_ssh_private_key_file: ~/.ssh/softphone_ed25519
+      vars:
+        # The address FreeSWITCH advertises in SDP and Contact. Verify it on the host:
+        #   ssh root@<host> 'curl -s https://ifconfig.me'
+        # It must be the actual egress address, not a value copied from Terraform.
+        public_ip: 203.0.113.10
+        volume_device: /dev/disk/by-id/scsi-0HC_Volume_CHANGEME
+        # Verified BulkVS signalling sources, from the PORTAL. Empty = 5060 stays closed.
+        carrier_cidrs: []
+        tls_source_dir: ./tls/softphone
