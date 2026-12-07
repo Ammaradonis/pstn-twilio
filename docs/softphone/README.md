@@ -18,6 +18,7 @@ report if you are deciding whether to spend money.
 | [`07-DEPLOYMENT-RUNBOOK.md`](07-DEPLOYMENT-RUNBOOK.md) | Step-by-step provisioning and the manual verification that must follow it.                                                                      |
 | [`08-ROLLBACK.md`](08-ROLLBACK.md)                     | Six levels of rollback, least invasive first, each with what stops and what does not.                                                           |
 | [`09-DEPLOYMENT-LOG.md`](09-DEPLOYMENT-LOG.md)         | What happened on first contact with real hardware: the 13 defects only a deployment found, each with its fix, and exactly what is verified now. |
+| [`11-DIAL-PAGE-FRONTEND.md`](11-DIAL-PAGE-FRONTEND.md) | The Dial page: what it shows, the API and SIP contract it consumes, what was verified, the blockers, and readiness by area.                     |
 | [`reference/`](reference/)                             | Three citation-backed research documents: BulkVS, FreeSWITCH/WebRTC, Hetzner sizing.                                                            |
 
 Infrastructure code lives in [`../../infra/`](../../infra/README.md).
