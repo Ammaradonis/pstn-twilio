@@ -222,9 +222,16 @@ HEALTHCHECK --interval=30s --timeout=6s --start-period=60s --retries=3 \
 # tini reaps the forked media processes; without it a long-running container accumulates
 # zombies and eventually hits the PID limit.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/freeswitch-entrypoint"]
+# -certs: where FreeSWITCH keeps `dtls-srtp.pem`, the self-signed DTLS certificate every
+# WebRTC call needs (browsers check it by the SDP fingerprint, not by a CA). The build-prefix
+# default, /usr/local/freeswitch/etc/freeswitch/tls, does not exist and is not writable by
+# the `freeswitch` user, so without this every browser call fails with "FP FILE ERR!" and
+# INCOMPATIBLE_DESTINATION. The entrypoint chowns /var/lib/freeswitch to that user, so
+# FreeSWITCH can create the directory and generate (and later regenerate) the certificate.
 CMD ["-nonat", "-nf", \
      "-conf", "/etc/freeswitch", \
      "-log", "/var/lib/freeswitch/log", \
      "-db", "/var/lib/freeswitch/db", \
      "-run", "/var/lib/freeswitch", \
+     "-certs", "/var/lib/freeswitch/certs", \
      "-u", "freeswitch", "-g", "freeswitch"]

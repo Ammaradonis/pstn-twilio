@@ -208,7 +208,10 @@ describe('microphone', () => {
     expect(getState().audioInputs.map((input) => input.id)).toContain('mic-headset');
     await selectMicrophone('mic-headset');
     await makeSoftphoneCall({ phoneNumberId: CALLER_ID.id, destination: '2125550199' });
-    expect(transport.invited[0]!.options).toEqual({ microphoneId: 'mic-headset' });
+    expect(transport.invited[0]!.options).toEqual({
+      microphoneId: 'mic-headset',
+      intentId: 'intent-1',
+    });
   });
 
   it('switches the microphone on a live call without a new INVITE', async () => {

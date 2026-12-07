@@ -26,7 +26,9 @@
      enables it automatically from `a=fingerprint` in the SDP.
 
   5. `apply-candidate-acl` must be set explicitly. If it is unset, mod_sofia silently drops
-     ICE candidates and every call has one-way audio.
+     ICE candidates and every call has one-way audio. It takes ONE ACL name per <param>:
+     a comma-separated value is looked up as a single list name that does not exist, so
+     no candidate ever matches ("no suitable candidates found", INCOMPATIBLE_DESTINATION).
 -->
 <profile name="internal">
   <settings>
@@ -60,8 +62,12 @@
          credential, and asking for a browser client cert would break registration. -->
     <param name="tls-verify-policy" value="none"/>
 
-    <!-- Required for browser ICE. See rule 5. Both names are built-in auto ACLs. -->
-    <param name="apply-candidate-acl" value="rfc1918.auto,wan.auto"/>
+    <!-- Required for browser ICE. See rule 5. `wan.auto` (built in) admits the browser's
+         public server-reflexive and TURN relay candidates. `rfc1918.auto` is deliberately
+         absent: this server is on the public internet and can never reach a browser's
+         private address, and listing it first would make FreeSWITCH pick such a candidate
+         over a reachable one. -->
+    <param name="apply-candidate-acl" value="wan.auto"/>
 
     <!-- Key registrations to one realm so a device cannot register into another. -->
     <param name="force-register-domain" value="$${softphone_domain}"/>

@@ -54,6 +54,23 @@ export interface CallMediaOptions {
   microphoneId?: string | null;
 }
 
+/** Options for placing an outbound call. */
+export interface PlaceCallOptions extends CallMediaOptions {
+  /**
+   * The single-use call intent the API minted for this call. It travels as
+   * `X-Softphone-Intent`; FreeSWITCH asks the API to check and consume it before it
+   * routes the call, so a call without a valid one is refused.
+   */
+  intentId?: string;
+}
+
+/** Intent ids are UUIDs. Anything else is not sent, so it cannot inject a header. */
+const INTENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function intentHeaders(intentId: string | undefined): string[] {
+  return intentId && INTENT_ID.test(intentId) ? [`X-Softphone-Intent: ${intentId}`] : [];
+}
+
 export function audioConstraints(options?: CallMediaOptions): MediaStreamConstraints {
   const id = options?.microphoneId;
   return { audio: id ? { deviceId: { exact: id } } : true, video: false };
@@ -96,7 +113,7 @@ export interface SoftphoneTransport {
   register(): void;
   unregister(): void;
   isRegistered(): boolean;
-  call(uri: string, options?: CallMediaOptions): Promise<RemoteCall>;
+  call(uri: string, options?: PlaceCallOptions): Promise<RemoteCall>;
   on<K extends keyof TransportEvents>(event: K, listener: TransportEvents[K]): void;
   off<K extends keyof TransportEvents>(event: K, listener: TransportEvents[K]): void;
   /** Replaces the ICE server list, e.g. after a fresh TURN credential is issued. */
@@ -237,6 +254,7 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
         session,
         payload.originator === 'remote' ? 'incoming' : 'outgoing',
         log,
+        () => iceServers,
       );
       if (payload.originator === 'remote') {
         emit('incoming', remote);
@@ -316,6 +334,7 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
       creatingCall = true;
       try {
         session = ua.call(uri, {
+          extraHeaders: intentHeaders(callOptions?.intentId),
           mediaConstraints: audioConstraints(callOptions),
           pcConfig: { iceServers: iceServers as RTCIceServer[] },
           rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
@@ -329,7 +348,7 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
       if ((session as { isEnded?: () => boolean }).isEnded?.()) {
         throw new Error('The call ended before it could be placed.');
       }
-      return wrapSession(session, 'outgoing', log);
+      return wrapSession(session, 'outgoing', log, () => iceServers);
     },
     on(event, listener) {
       listeners[event].add(listener);
@@ -344,10 +363,79 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
 }
 
 /** Adapts a JsSIP `RTCSession` to the narrow `RemoteCall` the runtime uses. */
+/** After a server-reflexive candidate, how long to wait for a relay candidate. */
+export const ICE_RELAY_GRACE_MS = 1500;
+/** The longest a call waits for candidates before its SDP is sent anyway. */
+export const ICE_MAX_WAIT_MS = 4000;
+
+type IceCandidateEvent = {
+  candidate?: { type?: string | null; candidate?: string } | null;
+  ready: () => void;
+};
+
+/**
+ * FreeSWITCH does not take trickle ICE, so JsSIP sends an offer (or the answer of an
+ * incoming call) only when candidate gathering has finished. A browser with an
+ * interface that cannot reach the STUN/TURN server (a VPN, Hyper-V or WSL adapter)
+ * keeps gathering until Chrome's STUN timeouts expire, about 40 s, and the INVITE or
+ * 200 OK waits that long; an incoming call is lost meanwhile.
+ *
+ * Send as soon as a relay candidate exists, since a relay always gives a path; after a
+ * server-reflexive one, allow ICE_RELAY_GRACE_MS for a relay to follow; and never wait
+ * longer than ICE_MAX_WAIT_MS. JsSIP still sends at once when gathering completes
+ * sooner.
+ *
+ * Installed once per session: an outgoing session is wrapped twice (by the
+ * `newRTCSession` handler and by `call()`).
+ */
+const sessionsWithIcePolicy = new WeakSet<object>();
+
+export function installIceReadyPolicy(session: {
+  on(event: string, listener: (...args: never[]) => void): void;
+}): void {
+  if (sessionsWithIcePolicy.has(session)) return;
+  sessionsWithIcePolicy.add(session);
+  let round: (() => void) | null = null;
+  let done = false;
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  let capTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimers = () => {
+    if (graceTimer) clearTimeout(graceTimer);
+    if (capTimer) clearTimeout(capTimer);
+    graceTimer = null;
+    capTimer = null;
+  };
+
+  session.on('icecandidate', (event: IceCandidateEvent) => {
+    // Each gathering round (the first offer or answer, a re-INVITE) has its own ready().
+    if (event.ready !== round) {
+      clearTimers();
+      round = event.ready;
+      done = false;
+    }
+    if (done) return;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimers();
+      event.ready();
+    };
+    const type =
+      event.candidate?.type ?? / typ (\w+)/.exec(event.candidate?.candidate ?? '')?.[1] ?? null;
+    if (!capTimer) capTimer = setTimeout(finish, ICE_MAX_WAIT_MS);
+    if (type === 'relay') finish();
+    else if (type === 'srflx' && !graceTimer) graceTimer = setTimeout(finish, ICE_RELAY_GRACE_MS);
+  });
+  session.on('ended', () => clearTimers());
+  session.on('failed', () => clearTimers());
+}
+
 function wrapSession(
   session: unknown,
   direction: 'incoming' | 'outgoing',
   log: (m: string) => void,
+  currentIceServers: () => IceServerConfig[],
 ): RemoteCall {
   const s = session as {
     id?: string;
@@ -363,6 +451,8 @@ function wrapSession(
     isEstablished?(): boolean;
     remote_identity?: { uri?: { user?: string; host?: string } };
   };
+
+  installIceReadyPolicy(s);
 
   const listeners = new Set<(event: RemoteCallEvent) => void>();
   const notify = (event: RemoteCallEvent) => {
@@ -419,7 +509,14 @@ function wrapSession(
       try {
         // No forced codec constraints on answer: the browser's own negotiation is
         // what makes PCMU available to the carrier without a transcode.
-        s.answer?.({ mediaConstraints: audioConstraints(options), pcConfig: {} });
+        // The answer needs the same STUN/TURN servers as an outgoing call: without
+        // them the browser offers only host candidates, and a browser behind NAT
+        // (nearly all of them) gets no audio: FreeSWITCH logs "no suitable
+        // candidates found" and ends the call with INCOMPATIBLE_DESTINATION.
+        s.answer?.({
+          mediaConstraints: audioConstraints(options),
+          pcConfig: { iceServers: currentIceServers() as RTCIceServer[] },
+        });
       } catch (error) {
         log(`accept failed: ${error instanceof Error ? error.message : 'unknown'}`);
       }

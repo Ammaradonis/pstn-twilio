@@ -15,6 +15,7 @@ import { SoftphoneCdrService } from './softphone-cdr.service';
 import { SoftphoneCredentialCrypto } from './softphone-credentials';
 import { SoftphoneDevicesService } from './softphone-devices.service';
 import { SoftphoneDiagnosticsService } from './softphone-diagnostics.service';
+import { SoftphoneDialplanController } from './softphone-dialplan.controller';
 import { SoftphoneDirectoryController } from './softphone-directory.controller';
 import { SoftphoneDirectoryGuard } from './softphone-directory.guard';
 import { SoftphoneIntentsService } from './softphone-intents.service';
@@ -39,7 +40,12 @@ import { SoftphoneController } from './softphone.controller';
  */
 @Module({
   imports: [PrismaModule, RedisModule, AuditModule, RecordingsModule, TelephonyModule],
-  controllers: [SoftphoneController, SoftphoneBridgeController, SoftphoneDirectoryController],
+  controllers: [
+    SoftphoneController,
+    SoftphoneBridgeController,
+    SoftphoneDirectoryController,
+    SoftphoneDialplanController,
+  ],
   providers: [
     SoftphoneConfig,
     SoftphoneCredentialCrypto,

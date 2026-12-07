@@ -512,9 +512,25 @@ async function requestMicrophone(): Promise<void> {
   if (known === 'prompt' && state.micPermission === 'unknown')
     setState({ micPermission: 'prompt' });
   try {
-    const stream = await navigator.mediaDevices.getUserMedia(
-      audioConstraints({ microphoneId: state.selectedInputId }),
-    );
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(
+        audioConstraints({ microphoneId: state.selectedInputId }),
+      );
+    } catch (error) {
+      // A remembered microphone that is gone (unplugged, or its id changed) must not
+      // take the whole softphone down. Fall back to the system default once and
+      // forget the stale choice; any other failure is reported as it is.
+      const name = error instanceof Error ? error.name : '';
+      if (!state.selectedInputId || !['NotFoundError', 'OverconstrainedError'].includes(name))
+        throw error;
+      stream = await navigator.mediaDevices.getUserMedia(audioConstraints({ microphoneId: null }));
+      storeDevice(MIC_KEY, null);
+      setState({
+        selectedInputId: null,
+        diagnosticNote: 'The microphone chosen earlier is not available; using the system default.',
+      });
+    }
     for (const track of stream.getTracks()) track.stop();
     setState({ micPermission: 'granted', micError: null });
     // Labels are only readable after a grant.
@@ -1302,6 +1318,7 @@ export async function makeSoftphoneCall(input: MakeCallInput): Promise<void> {
     try {
       const call = await transport.call(prepared.requestUri, {
         microphoneId: state.selectedInputId,
+        intentId: prepared.intentId,
       });
       activeCall = call;
       setCall({ providerCallId: call.id });

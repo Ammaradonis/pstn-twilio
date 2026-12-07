@@ -10,11 +10,12 @@ import type {
   SoftphoneOutboundPreparationDto,
   SoftphonePrepareOutboundInput,
 } from '@pstn-twilio/shared';
-import { checkDestination } from '@pstn-twilio/shared';
+import { checkDestination, permittedDestinationE164 } from '@pstn-twilio/shared';
 
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 
+import { isSoftphoneSipUsername } from './softphone-credentials';
 import { SoftphoneConfig } from './softphone.config';
 
 /**
@@ -38,6 +39,38 @@ export const INTENT_TTL_MS = 2 * 60 * 1000;
 export type ConsumeResult =
   | { ok: true; intent: SoftphoneCallIntent }
   | { ok: false; reason: 'missing' | 'expired' | 'already-consumed' | 'mismatch' };
+
+/** Why FreeSWITCH was told not to route a call. Logged and audited, never sent to the device. */
+export type SwitchRefusalReason =
+  | 'no-intent'
+  | 'no-auth-user'
+  | 'no-call-id'
+  | 'bad-destination'
+  | 'unknown-credential'
+  | 'credential-revoked'
+  | 'device-mismatch'
+  | 'destination-mismatch'
+  | 'number-unavailable'
+  | 'missing'
+  | 'expired'
+  | 'already-consumed'
+  | 'mismatch';
+
+export type SwitchAuthorization =
+  | {
+      ok: true;
+      intentId: string;
+      userId: string;
+      deviceId: string;
+      callerIdE164: string;
+      destinationE164: string;
+      recordCall: boolean;
+    }
+  | { ok: false; reason: SwitchRefusalReason; userId?: string };
+
+const INTENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** FreeSWITCH channel UUIDs. */
+const CALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class SoftphoneIntentsService {
@@ -156,6 +189,97 @@ export class SoftphoneIntentsService {
     }
     if (intent.consumedAt) return { ok: false, reason: 'already-consumed' };
     return { ok: false, reason: 'expired' };
+  }
+
+  /**
+   * The switch-side half of outbound authorization, asked by FreeSWITCH (through the
+   * `mod_xml_curl` dialplan binding) for every call a browser places.
+   *
+   * Everything that decides the call comes from the server, not from the device:
+   *   - `sipUsername` is `sip_auth_username`, which FreeSWITCH sets only after the
+   *     INVITE passed digest authentication against our directory;
+   *   - the caller ID is the intent's, i.e. the owning number's own E.164;
+   *   - the destination must be the one the intent was minted for.
+   * The only device-supplied value is the intent id, and it is worth nothing on its
+   * own: it must belong to the device that authenticated, be unexpired and unused.
+   *
+   * Every check runs BEFORE the intent is consumed, so a wrong device or a wrong number
+   * cannot burn somebody else's intent.
+   */
+  async authorizeSwitchCall(input: {
+    intentId: string;
+    sipUsername: string;
+    destination: string;
+    providerCallId: string;
+  }): Promise<SwitchAuthorization> {
+    if (!INTENT_ID.test(input.intentId)) return { ok: false, reason: 'no-intent' };
+    if (!isSoftphoneSipUsername(input.sipUsername)) return { ok: false, reason: 'no-auth-user' };
+    if (!CALL_ID.test(input.providerCallId)) return { ok: false, reason: 'no-call-id' };
+    const destination = permittedDestinationE164(input.destination);
+    if (!destination) return { ok: false, reason: 'bad-destination' };
+
+    const credential = await this.prisma.softphoneCredential.findUnique({
+      where: { username: input.sipUsername },
+      include: { device: { select: { id: true, userId: true, revokedAt: true } } },
+    });
+    if (!credential) return { ok: false, reason: 'unknown-credential' };
+    const userId = credential.device.userId;
+    if (
+      credential.revokedAt ||
+      credential.expiresAt.getTime() <= Date.now() ||
+      credential.device.revokedAt
+    ) {
+      return { ok: false, reason: 'credential-revoked', userId };
+    }
+
+    const intent = await this.prisma.softphoneCallIntent.findUnique({
+      where: { id: input.intentId },
+    });
+    if (!intent) return { ok: false, reason: 'missing', userId };
+    if (intent.deviceId !== credential.deviceId || intent.userId !== userId) {
+      return { ok: false, reason: 'device-mismatch', userId };
+    }
+    if (intent.destinationE164 !== destination) {
+      return { ok: false, reason: 'destination-mismatch', userId };
+    }
+
+    // The number may have been switched off or released since the intent was minted.
+    const number = await this.prisma.softphoneNumber.findUnique({
+      where: { id: intent.phoneNumberId },
+    });
+    if (
+      !number ||
+      number.userId !== userId ||
+      !number.active ||
+      !number.capabilitiesVoice ||
+      !number.outboundEnabled ||
+      number.phoneNumberE164 !== intent.callerIdE164
+    ) {
+      return { ok: false, reason: 'number-unavailable', userId };
+    }
+
+    const claimed = await this.consume(intent.id, input.providerCallId);
+    if (!claimed.ok) return { ok: false, reason: claimed.reason, userId };
+
+    await this.audit
+      .log({
+        userId,
+        action: 'softphone.outbound_authorized_at_switch',
+        entityType: 'softphone_call_intent',
+        entityId: intent.id,
+        metadata: { providerCallId: input.providerCallId },
+      })
+      .catch(() => undefined);
+
+    return {
+      ok: true,
+      intentId: intent.id,
+      userId,
+      deviceId: intent.deviceId,
+      callerIdE164: intent.callerIdE164,
+      destinationE164: intent.destinationE164,
+      recordCall: intent.recordCall,
+    };
   }
 
   async findByCallId(providerCallId: string): Promise<SoftphoneCallIntent | null> {

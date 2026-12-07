@@ -10,7 +10,9 @@
 
     1. `emergency_refusal` — matches first, always, and never bridges.
     2. `premium_rate_refusal` — before any pattern that could accept it.
-    3. `softphone_outbound` — an anchored NANPA pattern with no wildcard fallback.
+    3. `softphone_outbound_unauthorized` — refuses (403) any NANPA number the API did not
+       authorize. The only route to the carrier is the extension the API returns through
+       the `mod_xml_curl` dialplan binding, after it has checked and consumed the call intent.
 
   There is deliberately **no** `^(\d+)$` anywhere in this file. A permissive pattern is
   how a stolen device credential turns into a five-figure bill.
@@ -57,54 +59,27 @@
     </extension>
 
     <!--
-      3. Outbound to the carrier.
+      3. Outbound to the carrier: NOT HERE.
 
-      Accepts `12125550199`, `+12125550199` or `2125550199` — the three forms BulkVS
-      documents — and nothing else. The pattern requires a valid NANPA NXX so a short
-      code, a service code or a partial number cannot slip through.
+      A call to the carrier is routed only by the extension the API returns through the
+      `mod_xml_curl` dialplan binding (`autoload_configs/xml_curl.conf.xml`,
+      `apps/api/src/softphone/softphone-dialplan.controller.ts`). The API returns it only
+      for a digest-authenticated device presenting a fresh, unused call intent minted for
+      that device and that exact number, and it sets the caller ID from the database.
 
-      Every variable set here is load-bearing:
-        * effective_caller_id_number  from the intent, never from the browser
-        * sip_hangup_disposition      so a refused call is distinguishable from a busy one
-        * media_timeout (MILLISECONDS) so a silent-but-live call is not killed at 30 s
-        * RECORD_STEREO (exact case, before record_session) for a two-channel WAV
+      This static file is what FreeSWITCH uses when the API says "not found" (no intent,
+      wrong device, wrong number, expired or already used) or cannot be reached. So a
+      NANPA number that arrives here is refused with 403 and never bridged.
+
+      This extension used to bridge by itself, taking the caller ID from the
+      `X-Softphone-CallerId` header. The browser controls that header, so any registered
+      device could have chosen its own caller ID and skipped the intent entirely.
+      Never reintroduce a bridge here.
     -->
-    <extension name="softphone_outbound" continue="false">
+    <extension name="softphone_outbound_unauthorized" continue="false">
       <condition field="destination_number" expression="^\+?1?([2-9]\d{2}[2-9]\d{6})$">
-        <!-- The owning DID, supplied by the API through the intent. If it is missing the
-             call is refused rather than placed with a wrong caller ID. -->
-        <action application="set" data="softphone_caller_id=${sip_h_X-Softphone-CallerId}"/>
-        <action application="set" data="softphone_intent_id=${sip_h_X-Softphone-Intent}"/>
-        <action application="set" data="softphone_device_id=${sip_h_X-Softphone-Device}"/>
-
-        <action application="set" data="hangup_after_bridge=true"/>
-        <action application="set" data="continue_on_fail=true"/>
-        <action application="set" data="ignore_early_media=ring_ready"/>
-        <action application="set" data="call_timeout=$${outbound_answer_timeout}"/>
-        <action application="set" data="bridge_answer_timeout=$${outbound_answer_timeout}"/>
-        <!-- Hard ceiling, independent of session timers and of the carrier. -->
-        <action application="set" data="execute_on_answer=sched_hangup +$${max_call_minutes}m ALLOTTED_TIMEOUT"/>
-        <!-- MILLISECONDS. 30 s of silence is not a conversation. -->
-        <action application="set" data="media_timeout=30000"/>
-        <action application="set" data="media_hold_timeout=1800000"/>
-        <action application="set" data="inherit_codec=true"/>
-
-        <!-- A caller ID that is not a number we own is refused, not spoofed. -->
-        <action application="execif" data="!${softphone_caller_id}hangup(503)"/>
-
-        <action application="set" data="effective_caller_id_number=${softphone_caller_id}"/>
-        <action application="set" data="effective_caller_id_name=Softphone"/>
-        <!-- Presented as the RFC 3325 header as well, so a carrier that reads it rather
-             than From gets the same number. BulkVS does not document PAI, so this is a
-             belt, not a requirement. -->
-        <action application="set" data="sip_h_P-Asserted-Identity=&lt;sip:${softphone_caller_id}@$${carrier_sip_domain}&gt;"/>
-
-        <action application="set" data="record_stereo=true"/>
-        <action application="set" data="record_path=$${recordings_spool}"/>
-        <action application="set" data="record_name=${uuid}.wav"/>
-        <action application="set" data="record_min_sec=$${record_min_sec}"/>
-
-        <action application="bridge" data="sofia/gateway/$${carrier_gateway_name}/1$1"/>
+        <action application="log" data="WARNING Softphone call to ${destination_number} was not authorized by the API; refused with 403"/>
+        <action application="respond" data="403 Forbidden"/>
       </condition>
     </extension>
 

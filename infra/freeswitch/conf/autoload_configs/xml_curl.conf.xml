@@ -24,16 +24,33 @@
   cannot compute an HMAC over a body, so requiring one would be a configuration that can
   never work. The username `softphone` is not a secret; only the password is.
 
-  Failure behaviour: `bindings` is limited to the directory, so the dialplan stays local and
-  a call can still be rejected or handled when the API is down. `disable-100-continue` is on
-  so a slow API cannot stall a REGISTER behind an HTTP handshake. If the API is unreachable
-  the registration is refused, which is the intended fail-closed behaviour.
+  Failure behaviour: `disable-100-continue` is on so a slow API cannot stall a REGISTER behind
+  an HTTP handshake. If the API is unreachable the registration is refused, which is the
+  intended fail-closed behaviour.
+
+  THE DIALPLAN BINDING is how a call intent is enforced. FreeSWITCH asks
+  `/api/softphone/dialplan` before routing any call. For a browser call in
+  `softphone-internal` that presents a valid intent (`X-Softphone-Intent`) for the
+  digest-authenticated device and the dialled number, the API consumes the intent and
+  returns the one extension that bridges to the carrier, with the caller ID from the
+  database. Every other lookup gets "not found", so FreeSWITCH falls back to the static
+  dialplan, which never bridges to the carrier. An API outage therefore fails closed:
+  outbound calls are refused, and everything else keeps working on the static dialplan.
 -->
 <configuration name="xml_curl.conf" description="XML Curl">
   <bindings>
     <binding name="directory">
       <param name="gateway-url" value="$${softphone_api_url}/api/softphone/directory"/>
       <param name="bindings" value="directory"/>
+      <param name="method" value="POST"/>
+      <param name="enable-cacert-check" value="true"/>
+      <param name="disable-100-continue" value="true"/>
+      <param name="timeout" value="5"/>
+      <param name="gateway-credentials" value="softphone:$${xml_curl_secret}"/>
+    </binding>
+    <binding name="dialplan">
+      <param name="gateway-url" value="$${softphone_api_url}/api/softphone/dialplan"/>
+      <param name="bindings" value="dialplan"/>
       <param name="method" value="POST"/>
       <param name="enable-cacert-check" value="true"/>
       <param name="disable-100-continue" value="true"/>

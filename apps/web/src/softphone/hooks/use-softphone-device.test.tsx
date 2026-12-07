@@ -322,6 +322,25 @@ describe('I2 — link state and call state are independent', () => {
   });
 });
 
+describe('outbound authorization', () => {
+  it('places the call with the intent the API minted for it', async () => {
+    const call = fakeCall();
+    const transport = fakeTransport(call);
+    const placed = vi.spyOn(transport, 'call');
+    await initSoftphone({ transportFactory: () => transport });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await makeSoftphoneCall({
+      phoneNumberId: BOOTSTRAP_READY.numbers[0]!.id,
+      destination: '2125550199',
+    });
+    expect(placed).toHaveBeenCalledWith(
+      'sip:12125550199@softphone.internal',
+      expect.objectContaining({ intentId: 'intent-1' }),
+    );
+  });
+});
+
 describe('I3 — a disconnect never redials', () => {
   it('issues exactly one INVITE for one user action, and only re-registers after', async () => {
     const call = fakeCall();
@@ -580,6 +599,55 @@ describe('bootstrap gates', () => {
     await initSoftphone();
     expect(getState().linkState).toBe('disabled');
     expect(softphoneApi.issueCredential).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the default microphone when the remembered one is gone', async () => {
+    window.localStorage.setItem('pstn-twilio.softphone.microphone', 'unplugged-headset');
+    resetSoftphoneRuntimeForTests();
+    const getUserMedia = vi.fn(async (constraints: MediaStreamConstraints) => {
+      const audio = constraints.audio as { deviceId?: unknown } | boolean;
+      if (typeof audio === 'object' && audio.deviceId) {
+        throw Object.assign(new Error('Requested device not found'), {
+          name: 'OverconstrainedError',
+        });
+      }
+      return { getTracks: () => [{ stop: () => undefined }] };
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    try {
+      await initSoftphone();
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      expect(getState().micPermission).toBe('granted');
+      expect(getState().selectedInputId).toBeNull();
+      expect(window.localStorage.getItem('pstn-twilio.softphone.microphone')).toBeNull();
+      expect(getState().diagnosticNote).toMatch(/not available; using the system default/);
+      expect(softphoneApi.issueCredential).toHaveBeenCalledTimes(1);
+    } finally {
+      window.localStorage.removeItem('pstn-twilio.softphone.microphone');
+    }
+  });
+
+  it('does not retry with another microphone when permission is denied', async () => {
+    window.localStorage.setItem('pstn-twilio.softphone.microphone', 'some-mic');
+    resetSoftphoneRuntimeForTests();
+    const getUserMedia = vi.fn(async () =>
+      Promise.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' })),
+    );
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    try {
+      await initSoftphone();
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      expect(getState().micPermission).toBe('denied');
+      expect(softphoneApi.issueCredential).not.toHaveBeenCalled();
+    } finally {
+      window.localStorage.removeItem('pstn-twilio.softphone.microphone');
+    }
   });
 
   it('does not mint a credential when the microphone is refused', async () => {
