@@ -67,9 +67,15 @@ function build(
   return { controller, devices };
 }
 
-/** Minimal well-formedness check: one prologue, one root, balanced section tags. */
+/**
+ * Minimal well-formedness check: one prologue, a `<document>` root, balanced section tags.
+ * `switch_xml_locate` reads the `<section>` children of the root, so a bare `<section>`
+ * root is silently ignored and every REGISTER is refused with "Can't find user".
+ */
 function looksLikeDirectorySection(xml: string): boolean {
   expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8" standalone="no"?>')).toBe(true);
+  expect(xml).toMatch(/^<\?xml[^>]*\?>\s*<document type="freeswitch\/xml">/);
+  expect(xml.trimEnd().endsWith('</document>')).toBe(true);
   const opens = (xml.match(/<section\b/g) ?? []).length;
   const closes = (xml.match(/<\/section>/g) ?? []).length;
   expect(opens).toBe(1);
@@ -130,11 +136,13 @@ describe('directory lookup — success', () => {
   });
 });
 
-describe('directory lookup — refusals return an empty section, never an error', () => {
+describe('directory lookup — refusals return "not found", never an error', () => {
   it('refuses an unknown credential', async () => {
     const { controller } = build({ user: null });
     const xml = await controller.lookup({ user: VALID_USERNAME });
     expect(looksLikeDirectorySection(xml)).toBe(true);
+    expect(xml).toContain('<section name="result">');
+    expect(xml).toContain('<result status="not found"/>');
     expect(xml).not.toContain('<domain');
   });
 

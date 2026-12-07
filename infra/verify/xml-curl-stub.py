@@ -53,15 +53,19 @@ def a1_hash(username: str, realm: str, password: str) -> str:
     return hashlib.md5(f"{username}:{realm}:{password}".encode()).hexdigest()
 
 
-EMPTY_SECTION = '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<section name="directory"></section>'
+EMPTY_SECTION = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n'
+    '<document type="freeswitch/xml"><section name="result"><result status="not found"/></section></document>'
+)
 
 
 def directory_xml(username: str, realm: str, a1: str) -> str:
     return f"""<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<document type="freeswitch/xml">
 <section name="directory">
   <domain name="{realm}">
     <params>
-      <param name="dial-string" value="{{^^:sip_invite_domain=${{domain_name}}:presence_id=${{dialed_user}}@${{dialed_domain}}}}\)${{sofia_contact(${{domain_name}}/${{dialed_user}})}}"/>
+      <param name="dial-string" value="{{^^:sip_invite_domain=${{domain_name}}:presence_id=${{dialed_user}}@${{dialed_domain}}}}${{sofia_contact(${{domain_name}}/${{dialed_user}})}}"/>
     </params>
     <groups>
       <group name="softphone">
@@ -75,7 +79,8 @@ def directory_xml(username: str, realm: str, a1: str) -> str:
       </group>
     </groups>
   </domain>
-</section>"""
+</section>
+</document>"""
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

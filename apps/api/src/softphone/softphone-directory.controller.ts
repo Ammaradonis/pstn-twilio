@@ -12,10 +12,15 @@ import { SoftphoneConfig } from './softphone.config';
  * FreeSWITCH POSTs here for every REGISTER. The endpoint is not JWT-authenticated
  * (FreeSWITCH is not a user); it is authenticated by `SoftphoneDirectoryGuard`.
  *
- * Every failure path returns an empty `<section/>` with HTTP 200. That is not laziness:
- * an empty section makes FreeSWITCH **refuse** the registration, which is the correct
- * answer for an unknown, expired, revoked or unentitled user. Returning a 5xx instead
- * would make FreeSWITCH retry and turn a clean refusal into a retry storm.
+ * Every answer is a `<document type="freeswitch/xml">`. `switch_xml_locate` looks for a
+ * `<section>` *child* of the returned root, so a bare `<section>` root is never read:
+ * FreeSWITCH logs "Can't find user" and answers the REGISTER with 403.
+ *
+ * Every failure path returns FreeSWITCH's "not found" result with HTTP 200. That is not
+ * laziness: FreeSWITCH then falls back to its static directory, which defines no users,
+ * so it **refuses** the registration, the correct answer for an unknown, expired,
+ * revoked or unentitled user. Returning a 5xx instead would make FreeSWITCH retry and
+ * turn a clean refusal into a retry storm.
  */
 @Controller('softphone/directory')
 @UseGuards(SoftphoneDirectoryGuard)
@@ -70,7 +75,12 @@ export class SoftphoneDirectoryController {
 }
 
 function emptySection(): string {
-  return '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<section name="directory"></section>';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<document type="freeswitch/xml">
+  <section name="result">
+    <result status="not found"/>
+  </section>
+</document>`;
 }
 
 /**
@@ -89,6 +99,7 @@ function emptySection(): string {
  */
 function directoryXml(user: { username: string; a1Hash: string; domain: string }): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<document type="freeswitch/xml">
 <section name="directory">
   <domain name="${escapeXml(user.domain)}">
     <params>
@@ -106,7 +117,8 @@ function directoryXml(user: { username: string; a1Hash: string; domain: string }
       </group>
     </groups>
   </domain>
-</section>`;
+</section>
+</document>`;
 }
 
 function escapeXml(value: string): string {
