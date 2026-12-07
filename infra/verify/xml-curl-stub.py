@@ -98,6 +98,52 @@ class Handler(http.server.BaseHTTPRequestHandler):
         _, _, supplied = decoded.partition(":")
         return hmac.compare_digest(supplied.encode(), self.xml_curl_secret.encode())
 
+    def _read_body(self) -> str:
+        """Read the request body, coping with however FreeSWITCH chooses to frame it.
+
+        `mod_xml_curl` does not always send a `Content-Length`: on some builds it uses chunked
+        transfer encoding. Reading only `Content-Length` silently yields an empty body, which
+        makes every lookup look like a lookup for the empty username and produces a stub that
+        reports "refusing lookup user=''" while the media server is behaving perfectly.
+
+        The query string is also consulted, because `mod_xml_curl` puts the parameters there
+        when the method is GET and some builds append them even for POST.
+        """
+        encoding = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in encoding:
+            chunks: list[bytes] = []
+            while True:
+                size_line = self.rfile.readline().strip()
+                if not size_line:
+                    break
+                try:
+                    size = int(size_line.split(b";")[0], 16)
+                except ValueError:
+                    break
+                if size == 0:
+                    self.rfile.readline()  # trailing CRLF after the last chunk
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()  # CRLF after each chunk
+            return b"".join(chunks).decode("utf-8", "replace")
+
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length:
+            return self.rfile.read(length).decode("utf-8", "replace")
+        return ""
+
+    def _fields(self) -> dict[str, str]:
+        fields: dict[str, str] = {}
+        raw = self._read_body()
+        if raw:
+            fields.update({k: v[0] for k, v in urllib.parse.parse_qs(raw).items()})
+        query = urllib.parse.urlparse(self.path).query
+        if query:
+            # The body wins on a conflict; the query only fills gaps.
+            for key, value in urllib.parse.parse_qs(query).items():
+                fields.setdefault(key, value[0])
+        return fields
+
     def do_POST(self) -> None:  # noqa: N802
         if not self._authorised():
             # The real API returns 401 here; FreeSWITCH treats it as no directory.
@@ -106,13 +152,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b"unauthorised")
             return
 
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        body = self.rfile.read(length).decode("utf-8", "replace")
-        fields = {k: v[0] for k, v in urllib.parse.parse_qs(body).items()}
+        fields = self._fields()
 
         username = fields.get("user", "")
         domain = fields.get("domain", "")
         action = fields.get("action", "")
+        # Diagnostics only: the field names prove the body parsed, and contain no credential.
+        sys.stderr.write(
+            f"stub: lookup fields={sorted(fields)} "
+            f"content-length={self.headers.get('Content-Length')} "
+            f"transfer-encoding={self.headers.get('Transfer-Encoding')}\n"
+        )
 
         ok = (
             action in ("", "sip_auth")

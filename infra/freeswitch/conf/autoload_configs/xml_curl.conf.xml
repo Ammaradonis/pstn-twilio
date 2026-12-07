@@ -1,5 +1,5 @@
 <!--
-  Directory and dialplan served by the API.
+  Directory served by the API.
 
   `mod_xml_curl` is what makes the credential design work:
 
@@ -7,30 +7,38 @@
     * revoking a device takes effect on the next REGISTER, with no `reloadxml`;
     * the API is the single source of truth for who may register.
 
-  The binding is HTTPS with a pre-shared secret. FreeSWITCH's `gateway-credentials`
-  parameter adds HTTP basic auth; `SOFTPHONE` is not a secret so it is fine here, and
-  the real authentication is the `X-Softphone-Bridge-*` HMAC the API's
-  `SoftphoneBridgeGuard` verifies — the same scheme the bridge uses, so there is one
-  authentication mechanism rather than two.
+  THE URL MUST MATCH THE API ROUTE EXACTLY. `SoftphoneDirectoryController` is mounted at
+  `softphone/directory` and the API sets the global prefix `api`, so the correct path is
+  `/api/softphone/directory`. This file previously pointed at
+  `/api/softphone/bridge/directory`, which is the *bridge* prefix — a different controller
+  with a different authentication scheme. Nothing served that path, so every lookup returned
+  **404**, and because a failed lookup makes FreeSWITCH refuse the registration, the
+  symptom was devices that simply could not register with no useful error anywhere.
 
-  Failure behaviour: every binding has `bindings` limited to the sections it needs, and
-  `disable-100-continue` is on so a slow API cannot stall a REGISTER behind an HTTP
-  handshake. If the API is unreachable, FreeSWITCH refuses the registration — which is
-  the correct failure (fail closed) and is documented in the architecture notes.
+  When changing this, check both sides: the route the controller declares, and the prefix in
+  `main.ts`. `infra/verify/xml-curl-stub.py` implements the same contract for local testing.
+
+  AUTHENTICATION is HTTP Basic, verified by `SoftphoneDirectoryGuard`, which compares the
+  password against `FREESWITCH_XML_CURL_SECRET` with a timing-safe compare. It is
+  deliberately NOT the bridge's HMAC scheme: `mod_xml_curl` posts a form-encoded lookup and
+  cannot compute an HMAC over a body, so requiring one would be a configuration that can
+  never work. The username `softphone` is not a secret; only the password is.
+
+  Failure behaviour: `bindings` is limited to the directory, so the dialplan stays local and
+  a call can still be rejected or handled when the API is down. `disable-100-continue` is on
+  so a slow API cannot stall a REGISTER behind an HTTP handshake. If the API is unreachable
+  the registration is refused, which is the intended fail-closed behaviour.
 -->
 <configuration name="xml_curl.conf" description="XML Curl">
   <bindings>
-    <!-- Only the directory is delegated. The dialplan stays local so a call can still
-         be rejected or handled when the API is down. -->
     <binding name="directory">
-      <param name="gateway-url" value="$${softphone_api_url}/api/softphone/bridge/directory"/>
+      <param name="gateway-url" value="$${softphone_api_url}/api/softphone/directory"/>
       <param name="bindings" value="directory"/>
       <param name="method" value="POST"/>
       <param name="enable-cacert-check" value="true"/>
       <param name="disable-100-continue" value="true"/>
       <param name="timeout" value="5"/>
       <param name="gateway-credentials" value="softphone:$${xml_curl_secret}"/>
-      <param name="cookie" value="X-Softphone-Timestamp:$${xml_curl_timestamp}"/>
     </binding>
   </bindings>
 </configuration>

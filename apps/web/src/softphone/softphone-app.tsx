@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 
 import { CallControls } from './components/call-controls';
-import { useSoftphoneDevice } from './hooks/use-softphone-device';
+import { releaseSoftphone, useSoftphoneDevice } from './hooks/use-softphone-device';
+import { isCallInProgress } from './lib/dial-readiness';
 import { CallsPage } from './pages/calls';
 import { DevicesPage } from './pages/devices';
 import { DiagnosticsPage } from './pages/diagnostics';
@@ -22,13 +23,32 @@ import { RecordingsPage } from './pages/recordings';
  */
 export function SoftphoneApp() {
   const device = useSoftphoneDevice();
+  const location = useLocation();
 
+  // One SIP stack per tab: `init` is idempotent, and leaving the portal releases
+  // the device (after the call, if one is in progress), so the console never
+  // keeps a registration that nothing on screen could answer.
   useEffect(() => {
-    if (!device.initialized) void device.init();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- init once per mount
+    void device.init();
+    return () => releaseSoftphone();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount
   }, []);
 
-  const showsCall = device.call.state !== 'none';
+  // Closing or reloading the tab ends the call; ask first.
+  const callLive = isCallInProgress(device.call.state);
+  useEffect(() => {
+    if (!callLive) return undefined;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [callLive]);
+
+  // The Dial page has its own, larger call panel.
+  const onDialPage = /\/softphone\/dial\/?$/.test(location.pathname);
+  const showsCall = device.call.state !== 'none' && !onDialPage;
 
   return (
     <div className="min-h-screen bg-slate-50">

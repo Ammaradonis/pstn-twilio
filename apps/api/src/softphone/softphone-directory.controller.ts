@@ -1,6 +1,7 @@
 import { Body, Controller, Header, Logger, Post, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 
+import { isSoftphoneSipUsername } from './softphone-credentials';
 import { SoftphoneDevicesService } from './softphone-devices.service';
 import { SoftphoneDirectoryGuard } from './softphone-directory.guard';
 import { SoftphoneConfig } from './softphone.config';
@@ -40,7 +41,12 @@ export class SoftphoneDirectoryController {
         // answering it would widen what a device credential can reach.
         return emptySection();
       }
-      if (!/^sp_[A-Z2-7]{16,24}$/.test(username)) return emptySection();
+      // Reject anything that is not one of our usernames before touching the database.
+      // The shape check is also the first line of XML-injection defence: a username
+      // containing `<`, `"` or `&` cannot pass it, so it never reaches the template.
+      // Use the shared validator rather than a second copy of the pattern, so the two
+      // cannot drift apart.
+      if (!isSoftphoneSipUsername(username)) return emptySection();
       if (domain && domain !== this.config.env.sipDomain && domain !== this.config.env.sipRealm) {
         return emptySection();
       }

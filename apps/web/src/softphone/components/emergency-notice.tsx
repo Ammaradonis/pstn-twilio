@@ -5,7 +5,21 @@
  * consequence of missing it is the worst failure this platform can have: a user who
  * believes they can dial 911 and cannot. See `docs/softphone/01-ARCHITECTURE.md` AD-4.
  */
-export function EmergencyNotice({ text }: { text: string }) {
+export function EmergencyNotice({ text, compact = false }: { text: string; compact?: boolean }) {
+  if (compact) {
+    // Same statement, verbatim, in less space: for pages where dialling is the
+    // main task and the notice must stay visible without pushing the keypad down.
+    return (
+      <div
+        role="note"
+        aria-label="Emergency calling is not available"
+        className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900"
+      >
+        <span className="font-semibold">Emergency calling is not available on this line.</span>
+        {text ? <span className="text-rose-800"> {text}</span> : null}
+      </div>
+    );
+  }
   return (
     <div
       role="note"

@@ -47,6 +47,9 @@ function fakeCall(overrides: Partial<RemoteCall> = {}): RemoteCall & {
     sendDtmf: (digits: string) => calls.push(`dtmf:${digits}`),
     on: (listener: (event: RemoteCallEvent) => void) => listeners.push(listener),
     streams: () => ({ local: null, remote: null }),
+    replaceMicrophone: async () => {
+      calls.push('replace-mic');
+    },
     fire: (event: RemoteCallEvent) => listeners.forEach((listener) => listener(event)),
     calls,
     ...overrides,

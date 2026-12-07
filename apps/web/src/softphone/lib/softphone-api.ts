@@ -1,4 +1,5 @@
 import type {
+  ContactDto,
   SoftphoneBootstrapDto,
   SoftphoneCallDto,
   SoftphoneCallPageDto,
@@ -124,6 +125,13 @@ export const softphoneApi = {
     }),
 
   diagnostics: () => request<SoftphoneDiagnosticsDto>('/softphone/diagnostics'),
+
+  /**
+   * The account's existing contacts, read-only. They live in the voice app
+   * (`/voice-app/contacts`), which only voice-app accounts may read; nothing here
+   * writes to them or keeps a copy.
+   */
+  contacts: () => request<ContactDto[]>('/voice-app/contacts'),
 
   providerStatus: () => request<SoftphoneProviderStatusDto>('/softphone/provider-status'),
 };

@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!---
+  INVITE with digest authentication, against the softphone realm.
+
+  Purpose: execute the DIALPLAN. FreeSWITCH only reaches the dialplan once the INVITE is
+  authenticated, so a scenario that cannot answer the challenge never exercises a dialplan
+  extension at all — it just produces a 407. See register-auth.xml for the realm discussion.
+
+  The destination is supplied with `-s <number>`, so one scenario covers every case:
+    911          must match emergency_refusal
+    9005551234   must match premium_rate_refusal
+    +43112       must fall through to the catch-all refusal
+    4312345678   must match softphone_outbound and route to the bulkvs gateway
+
+  No media assertion is made here; sipp's RTP counters are not used as evidence of audio.
+-->
+<scenario>
+
+  <send retrans="500">
+    <![CDATA[
+
+      INVITE sip:[service]@softphone.internal SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: "verify" <sip:[service]@softphone.internal>;tag=[call_number]
+      To: <sip:[service]@softphone.internal>
+      Call-ID: [call_id]
+      CSeq: 1 INVITE
+      Contact: <sip:[service]@[local_ip]:[local_port]>
+      Max-Forwards: 70
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=verify 1 1 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[local_ip_type] [local_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+      a=sendrecv
+
+    ]]>
+  </send>
+
+  <recv response="407" auth="true"/>
+
+  <send>
+    <![CDATA[
+
+      ACK sip:[service]@softphone.internal SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: "verify" <sip:[service]@softphone.internal>;tag=[call_number]
+      To: <sip:[service]@softphone.internal>[peer_tag_param]
+      Call-ID: [call_id]
+      CSeq: 1 ACK
+      Content-Length: 0
+
+    ]]>
+  </send>
+
+  <send retrans="500">
+    <![CDATA[
+
+      INVITE sip:[service]@softphone.internal SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: "verify" <sip:[service]@softphone.internal>;tag=[call_number]
+      To: <sip:[service]@softphone.internal>
+      Call-ID: [call_id]
+      CSeq: 2 INVITE
+      Contact: <sip:[service]@[local_ip]:[local_port]>
+      Max-Forwards: 70
+      [authentication username=[authentication_username] password=[authentication_password]]
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=verify 1 1 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[local_ip_type] [local_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+      a=sendrecv
+
+    ]]>
+  </send>
+
+  <!---
+    exactly one recv must be mandatory: sipp refuses a <pause> that follows only optional
+    messages ("<recv> before <pause> sequence without a mandatory message"). FreeSWITCH sends
+    100 Trying as soon as the authenticated INVITE reaches the dialplan, so that is the
+    mandatory one. The final response is not asserted here — the dialplan decision and hangup
+    cause are read from FreeSWITCH's own log, which is the evidence that matters.
+  -->
+  <recv response="100"/>
+  <pause milliseconds="4000"/>
+
+</scenario>

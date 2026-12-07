@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!---
+  REGISTER with digest authentication, against the softphone realm.
+
+  WHY THIS EXISTS: sipp's built-in `uac` scenario cannot answer an authentication challenge, so
+  a 401 makes it abort with "Aborting call on unexpected message ... received 'SIP/2.0 401'".
+  It also builds the Request-URI from the remote IP, which makes FreeSWITCH challenge with
+  `realm="<ip>"`; the directory only serves `softphone.internal`, so the lookup is refused and
+  the registration can never succeed.
+
+  This scenario fixes both by naming the realm explicitly and answering the challenge with
+  `[authentication]`, which is what a real browser does.
+
+  Run:
+    sipp -sf register-auth.xml -au <sip-username> -ap <sip-password> host:port
+  The From/To domain is hardcoded to the realm, so the challenge realm matches the directory.
+-->
+<scenario>
+
+  <send retrans="500">
+    <![CDATA[
+
+      REGISTER sip:softphone.internal SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[service]@softphone.internal>;tag=[call_number]
+      To: <sip:[service]@softphone.internal>
+      Call-ID: [call_id]
+      CSeq: 1 REGISTER
+      Contact: <sip:[service]@[local_ip]:[local_port]>
+      Max-Forwards: 70
+      Expires: 300
+      Content-Length: 0
+
+    ]]>
+  </send>
+
+  <recv response="401" auth="true"/>
+
+  <send retrans="500">
+    <![CDATA[
+
+      REGISTER sip:softphone.internal SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[service]@softphone.internal>;tag=[call_number]
+      To: <sip:[service]@softphone.internal>
+      Call-ID: [call_id]
+      CSeq: 2 REGISTER
+      Contact: <sip:[service]@[local_ip]:[local_port]>
+      Max-Forwards: 70
+      Expires: 300
+      [authentication username=[authentication_username] password=[authentication_password]]
+      Content-Length: 0
+
+    ]]>
+  </send>
+
+  <recv response="200" rtd="true"/>
+  <!-- No optional recv here: sipp refuses a <pause> that follows only optional messages. -->
+  <pause milliseconds="25000"/>
+
+</scenario>

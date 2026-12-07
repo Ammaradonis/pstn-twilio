@@ -1,4 +1,28 @@
 <?xml version="1.0"?>
+<!--
+  FreeSWITCH main configuration.
+
+  The root element is `document` with `type="freeswitch/xml"`, and the `section` elements are
+  DIRECT CHILDREN of it. Wrapping them in a `configuration name="freeswitch"` element makes every
+  configuration a grandchild, and FreeSWITCH's `switch_xml_open_cfg` (which searches only direct
+  children) then finds none of them — the modules do not load and there is no error explaining it.
+
+  `vars_generated.xml` MUST come before `vars.xml`. It is written by `scripts/entrypoint.sh` and
+  supplies `public_ip`, `esl_password`, `softphone_api_url`, `xml_curl_secret`,
+  `xml_curl_timestamp` and `carrier_ip_1..4`. Later assignments win, so `vars.xml` must never
+  define those names — doing so once blanked `public_ip`, which made `ext-sip-ip` empty, which
+  made sofia reject the profile, which made `mod_sofia` refuse to load.
+
+  THE `directory` SECTION IS NOT OPTIONAL HERE. This file was based on FreeSWITCH's own
+  `conf/minimal`, which has no `directory` section because it defines no users. Without that
+  section, FreeSWITCH never treats the user directory as an XML-configurable section, so
+  `mod_xml_curl` is **never consulted** for a directory lookup: a REGISTER is challenged with 401
+  and then can never be authenticated, no matter how correct the API endpoint is. The symptom is
+  a registration table that stays empty while the directory service logs not one request.
+
+  There is deliberately no `directory/*.xml` content: every device credential comes from the API
+  over `mod_xml_curl`. The include exists so the section exists.
+-->
 <document type="freeswitch/xml">
   <X-PRE-PROCESS cmd="include" data="vars_generated.xml"/>
   <X-PRE-PROCESS cmd="include" data="vars.xml"/>
@@ -9,5 +33,9 @@
 
   <section name="dialplan" description="Regex/XML Dialplan">
     <X-PRE-PROCESS cmd="include" data="dialplan/*.xml"/>
+  </section>
+
+  <section name="directory" description="User Directory">
+    <X-PRE-PROCESS cmd="include" data="directory/*.xml"/>
   </section>
 </document>

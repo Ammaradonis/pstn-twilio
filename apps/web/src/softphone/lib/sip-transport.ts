@@ -45,14 +45,26 @@ export type RemoteCallEvent =
   | { type: 'hold' }
   | { type: 'unhold' }
   | { type: 'ended'; cause: string }
-  | { type: 'failed'; cause: string; statusCode?: number };
+  | { type: 'failed'; cause: string; statusCode?: number }
+  /** The far end's audio arrived. The runtime plays it; JsSIP does not. */
+  | { type: 'remote-stream'; stream: MediaStream };
+
+/** Which microphone a call should capture. `null` lets the browser choose. */
+export interface CallMediaOptions {
+  microphoneId?: string | null;
+}
+
+export function audioConstraints(options?: CallMediaOptions): MediaStreamConstraints {
+  const id = options?.microphoneId;
+  return { audio: id ? { deviceId: { exact: id } } : true, video: false };
+}
 
 export interface RemoteCall {
   id: string;
   direction: 'incoming' | 'outgoing';
   remoteIdentity: string;
   /** Answer an incoming call. No-op for an outgoing call. */
-  accept(): void;
+  accept(options?: CallMediaOptions): void;
   /** Reject an incoming call with a SIP status code. */
   reject(statusCode?: number): void;
   /** Hang up, whichever direction and whichever state. */
@@ -61,6 +73,11 @@ export interface RemoteCall {
   unhold(): void;
   mute(muted: boolean): void;
   sendDtmf(digits: string): void;
+  /**
+   * Swaps the microphone on a live call without renegotiating. The new track
+   * inherits the old one's enabled flag, so a muted call stays muted.
+   */
+  replaceMicrophone(track: MediaStreamTrack): Promise<void>;
   on(listener: (event: RemoteCallEvent) => void): void;
   /** Local and remote streams, when the browser has them. */
   streams(): { local: MediaStream | null; remote: MediaStream | null };
@@ -79,7 +96,7 @@ export interface SoftphoneTransport {
   register(): void;
   unregister(): void;
   isRegistered(): boolean;
-  call(uri: string, options?: { audioElement?: HTMLAudioElement | null }): Promise<RemoteCall>;
+  call(uri: string, options?: CallMediaOptions): Promise<RemoteCall>;
   on<K extends keyof TransportEvents>(event: K, listener: TransportEvents[K]): void;
   off<K extends keyof TransportEvents>(event: K, listener: TransportEvents[K]): void;
   /** Replaces the ICE server list, e.g. after a fresh TURN credential is issued. */
@@ -132,6 +149,12 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
 
   let ua: JssipUa | null = null;
   let registered = false;
+  /**
+   * True only while `ua.call()` runs. JsSIP announces every session it creates,
+   * our own outgoing calls included, through a synchronous `newRTCSession` event
+   * from inside `ua.call()`; this is how that handler tells ours apart.
+   */
+  let creatingCall = false;
   let iceServers = options.iceServers ?? [];
 
   function emit<K extends keyof TransportEvents>(
@@ -175,9 +198,12 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
 
     created.on('connecting', () => emit('linkState', 'connecting'));
     created.on('connected', () => emit('linkState', 'connected'));
-    created.on('disconnected', () => {
+    created.on('disconnected', (data: unknown) => {
       registered = false;
-      emit('linkState', 'disconnected');
+      // JsSIP passes the WebSocket close code. 1006 with no reason is what a
+      // refused TLS certificate or an unreachable port looks like from a browser.
+      const code = Number((data as { code?: number })?.code ?? 0);
+      emit('linkState', 'disconnected', code ? `WebSocket closed (${code})` : undefined);
     });
     created.on('registered', () => {
       registered = true;
@@ -214,9 +240,11 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
       );
       if (payload.originator === 'remote') {
         emit('incoming', remote);
-      } else {
+      } else if (!creatingCall) {
         // An outgoing call created by the stack outside our own `call()` is not
         // something this app does; it is dropped rather than silently surfaced.
+        // (Terminating every local session here would cancel each call the user
+        // places before its INVITE is sent.)
         log('Ignoring an outgoing session the app did not create.');
         remote.terminate();
       }
@@ -282,13 +310,25 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
     isRegistered() {
       return registered;
     },
-    async call(uri) {
+    async call(uri, callOptions) {
       if (!ua) throw new Error('The SIP stack is not started.');
-      const session = ua.call(uri, {
-        mediaConstraints: { audio: true, video: false },
-        pcConfig: { iceServers: iceServers as RTCIceServer[] },
-        rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
-      });
+      let session: unknown;
+      creatingCall = true;
+      try {
+        session = ua.call(uri, {
+          mediaConstraints: audioConstraints(callOptions),
+          pcConfig: { iceServers: iceServers as RTCIceServer[] },
+          rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
+        });
+      } finally {
+        creatingCall = false;
+      }
+      // A session JsSIP already ended inside `ua.call()` has fired its `failed`
+      // event before anyone could listen; report it instead of handing back a
+      // call that would sit in "Calling" forever.
+      if ((session as { isEnded?: () => boolean }).isEnded?.()) {
+        throw new Error('The call ended before it could be placed.');
+      }
       return wrapSession(session, 'outgoing', log);
     },
     on(event, listener) {
@@ -320,6 +360,7 @@ function wrapSession(
     unmute?(): void;
     sendDTMF?(digits: string, options?: unknown): void;
     connection?: RTCPeerConnection | null;
+    isEstablished?(): boolean;
     remote_identity?: { uri?: { user?: string; host?: string } };
   };
 
@@ -333,6 +374,23 @@ function wrapSession(
       }
     }
   };
+
+  // JsSIP never plays the far end's audio; the app has to. The peer connection
+  // exists from the INVITE for an outgoing call and from the answer for an
+  // incoming one, and JsSIP announces it with `peerconnection` either way.
+  let remoteStream: MediaStream | null = null;
+  const watchPeer = (pc: RTCPeerConnection | null | undefined) => {
+    if (!pc) return;
+    pc.addEventListener('track', (event: RTCTrackEvent) => {
+      if (event.track.kind !== 'audio') return;
+      remoteStream = event.streams[0] ?? new MediaStream([event.track]);
+      notify({ type: 'remote-stream', stream: remoteStream });
+    });
+  };
+  if (s.connection) watchPeer(s.connection);
+  s.on('peerconnection', (data: unknown) => {
+    watchPeer((data as { peerconnection?: RTCPeerConnection })?.peerconnection);
+  });
 
   s.on('progress', () => notify({ type: 'progress' }));
   s.on('accepted', () => notify({ type: 'accepted' }));
@@ -357,11 +415,11 @@ function wrapSession(
     id: String(s.id ?? remoteUser ?? 'unknown'),
     direction,
     remoteIdentity: remoteUser,
-    accept() {
+    accept(options) {
       try {
-        // No forced media constraints on answer: the browser's own negotiation is
+        // No forced codec constraints on answer: the browser's own negotiation is
         // what makes PCMU available to the carrier without a transcode.
-        s.answer?.({ mediaConstraints: { audio: true, video: false }, pcConfig: {} });
+        s.answer?.({ mediaConstraints: audioConstraints(options), pcConfig: {} });
       } catch (error) {
         log(`accept failed: ${error instanceof Error ? error.message : 'unknown'}`);
       }
@@ -403,18 +461,42 @@ function wrapSession(
       }
     },
     sendDtmf(digits: string) {
+      // RFC 2833/4733 telephone-events in the RTP stream, as the architecture
+      // specifies; JsSIP would otherwise default to SIP INFO. INFO stays as the
+      // fallback for a browser without an RTCDTMFSender.
       try {
-        s.sendDTMF?.(digits, { duration: 120, interToneGap: 80 });
+        s.sendDTMF?.(digits, { duration: 120, interToneGap: 80, transportType: 'RFC2833' });
       } catch (error) {
-        log(`dtmf failed: ${error instanceof Error ? error.message : 'unknown'}`);
+        log(
+          `rfc2833 dtmf failed, trying INFO: ${error instanceof Error ? error.message : 'unknown'}`,
+        );
+        try {
+          s.sendDTMF?.(digits, { duration: 120, interToneGap: 80, transportType: 'INFO' });
+        } catch (fallback) {
+          log(`dtmf failed: ${fallback instanceof Error ? fallback.message : 'unknown'}`);
+        }
       }
+    },
+    async replaceMicrophone(track: MediaStreamTrack) {
+      const pc = s.connection;
+      const sender = pc?.getSenders().find((candidate) => candidate.track?.kind === 'audio');
+      if (!sender) throw new Error('This call has no microphone to replace yet.');
+      const previous = sender.track;
+      track.enabled = previous ? previous.enabled : true;
+      await sender.replaceTrack(track);
+      previous?.stop();
     },
     on(listener) {
       listeners.add(listener);
     },
     streams() {
       const pc = s.connection ?? null;
-      if (!pc) return { local: null, remote: null };
+      if (!pc) return { local: null, remote: remoteStream };
+      if (remoteStream) {
+        const local = new MediaStream();
+        for (const sender of pc.getSenders()) if (sender.track) local.addTrack(sender.track);
+        return { local, remote: remoteStream };
+      }
       const remote = new MediaStream();
       for (const receiver of pc.getReceivers()) {
         if (receiver.track) remote.addTrack(receiver.track);
