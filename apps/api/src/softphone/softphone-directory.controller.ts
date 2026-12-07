@@ -1,4 +1,4 @@
-import { Body, Controller, Header, Logger, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Header, HttpCode, Logger, Post, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 
 import { isSoftphoneSipUsername } from './softphone-credentials';
@@ -28,6 +28,10 @@ export class SoftphoneDirectoryController {
   ) {}
 
   @Post()
+  // mod_xml_curl accepts exactly 200 ("Received HTTP error 201 trying to fetch …"
+  // otherwise) and then refuses the registration. Nest answers a POST with 201 by
+  // default, so without this every REGISTER fails even though the lookup succeeded.
+  @HttpCode(200)
   @Header('Content-Type', 'text/xml; charset=utf-8')
   @Throttle({ short: { limit: 300, ttl: 60_000 } })
   async lookup(@Body() body: Record<string, string | undefined>): Promise<string> {
@@ -78,6 +82,10 @@ function emptySection(): string {
  *   - no `vm-password`, `call-group` or `toll_allow`;
  *   - `$${default_password}` is absent, so vanilla FreeSWITCH's 1000-1019 accounts
  *     do not exist in this deployment at all.
+ *
+ * Inside a group, FreeSWITCH only finds users wrapped in `<users>` (see its shipped
+ * `directory/default.xml`). A `<user>` placed directly in `<group>` is never found:
+ * sofia logs "Can't find user" and answers the authenticated REGISTER with 403.
  */
 function directoryXml(user: { username: string; a1Hash: string; domain: string }): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
@@ -88,14 +96,13 @@ function directoryXml(user: { username: string; a1Hash: string; domain: string }
     </params>
     <groups>
       <group name="softphone">
-        <params>
-          <param name="a1-hash" value="${escapeXml(user.a1Hash)}"/>
-        </params>
-        <user id="${escapeXml(user.username)}">
-          <params>
-            <param name="a1-hash" value="${escapeXml(user.a1Hash)}"/>
-          </params>
-        </user>
+        <users>
+          <user id="${escapeXml(user.username)}">
+            <params>
+              <param name="a1-hash" value="${escapeXml(user.a1Hash)}"/>
+            </params>
+          </user>
+        </users>
       </group>
     </groups>
   </domain>

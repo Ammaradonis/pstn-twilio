@@ -65,14 +65,13 @@ def directory_xml(username: str, realm: str, a1: str) -> str:
     </params>
     <groups>
       <group name="softphone">
-        <params>
-          <param name="a1-hash" value="{a1}"/>
-        </params>
-        <user id="{username}">
-          <params>
-            <param name="a1-hash" value="{a1}"/>
-          </params>
-        </user>
+        <users>
+          <user id="{username}">
+            <params>
+              <param name="a1-hash" value="{a1}"/>
+            </params>
+          </user>
+        </users>
       </group>
     </groups>
   </domain>

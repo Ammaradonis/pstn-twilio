@@ -1,5 +1,6 @@
 import { Logger, UnauthorizedException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
+import { HTTP_CODE_METADATA } from '@nestjs/common/constants';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -76,6 +77,14 @@ function looksLikeDirectorySection(xml: string): boolean {
   return true;
 }
 
+describe('HTTP contract with mod_xml_curl', () => {
+  it('answers with 200, the only status mod_xml_curl treats as a successful fetch', () => {
+    // Nest's default for a POST is 201, which FreeSWITCH logs as "Received HTTP error
+    // 201" and then refuses the registration.
+    expect(Reflect.getMetadata(HTTP_CODE_METADATA, Controller.prototype.lookup)).toBe(200);
+  });
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -89,6 +98,15 @@ describe('directory lookup — success', () => {
     expect(xml).toContain(`<domain name="${SIP_DOMAIN}">`);
     expect(xml).toContain(`<param name="a1-hash" value="${A1_HASH}"/>`);
     expect(xml).toContain(`<user id="${VALID_USERNAME}">`);
+    // FreeSWITCH only finds a user inside a group when it is wrapped in <users>;
+    // a bare <user> under <group> is "Can't find user" and a 403.
+    expect(xml).toMatch(
+      new RegExp(
+        String.raw`<groups>\s*<group name="[^"]+">\s*<users>\s*<user id="${VALID_USERNAME}">[\s\S]*</user>\s*</users>\s*</group>\s*</groups>`,
+      ),
+    );
+    // The hash appears once, on the user, not again at group level.
+    expect(xml.split(A1_HASH)).toHaveLength(2);
     // The dial-string is what lets FreeSWITCH resolve a registered contact.
     expect(xml).toContain('sofia_contact');
   });
