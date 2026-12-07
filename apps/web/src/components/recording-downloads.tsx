@@ -50,7 +50,7 @@ export function RecordingDownloadTray() {
   return (
     <div
       aria-label="Call recording downloads"
-      className="fixed inset-x-2 bottom-[calc(env(safe-area-inset-bottom)+0.5rem)] z-40 flex flex-col gap-2 sm:inset-x-auto sm:bottom-[calc(env(safe-area-inset-bottom)+1rem)] sm:right-4 sm:w-80"
+      className="fixed inset-x-2 bottom-[calc(var(--safe-bottom)+0.5rem)] z-40 flex flex-col gap-2 sm:inset-x-auto sm:bottom-[calc(var(--safe-bottom)+1rem)] sm:right-4 sm:w-80"
     >
       {downloads.map((download) => {
         const busy = download.state === 'waiting' || download.state === 'downloading';

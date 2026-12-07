@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 
 import { useAuthStore } from '../lib/auth-store';
+import { useHomeScreenDesktopLayout } from '../lib/desktop-site';
 
 import { ConnectionStatusBar } from './connection-status';
 import { IncomingCallPopup } from './incoming-call-popup';
@@ -32,6 +33,8 @@ function navClass({ isActive }: { isActive: boolean }) {
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { user, logout } = useAuthStore();
+  // The iPhone Home Screen app shows the console at the desktop layout too.
+  useHomeScreenDesktopLayout();
 
   return (
     <div className="flex min-h-full flex-col bg-slate-50">
@@ -39,10 +42,10 @@ export function AppLayout() {
           (black-translucent), whose clock and battery are white. Keep a dark
           strip behind them and start the header below it. Zero height in a
           browser tab, where the safe-area insets are 0. */}
-      <div aria-hidden="true" className="h-[env(safe-area-inset-top)] shrink-0" />
+      <div aria-hidden="true" className="h-[var(--safe-top)] shrink-0" />
       <div
         aria-hidden="true"
-        className="fixed inset-x-0 top-0 z-[60] h-[env(safe-area-inset-top)] bg-[#0b1220]"
+        className="fixed inset-x-0 top-0 z-[60] h-[var(--safe-top)] bg-[#0b1220]"
       />
       <header className="flex items-center gap-2 border-b border-slate-200 bg-white px-3 py-2 md:px-6">
         <button
@@ -114,7 +117,7 @@ export function AppLayout() {
           </p>
         </aside>
 
-        <main className="min-w-0 flex-1 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] md:p-6 md:pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
+        <main className="min-w-0 flex-1 p-4 pb-[calc(var(--safe-bottom)+1rem)] md:p-6 md:pb-[calc(var(--safe-bottom)+1.5rem)]">
           <Outlet />
         </main>
       </div>

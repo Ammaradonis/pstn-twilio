@@ -3,6 +3,15 @@
 @tailwind utilities;
 
 @layer base {
+  /* Safe-area insets in layout pixels. Safari reports env(safe-area-inset-*)
+     in screen points even when an iPhone shows the zoomed-out 980 px desktop
+     layout, where --safe-scale (lib/desktop-site.ts) is about 2.4. */
+  :root {
+    --safe-scale: 1;
+    --safe-top: calc(env(safe-area-inset-top, 0px) * var(--safe-scale));
+    --safe-bottom: calc(env(safe-area-inset-bottom, 0px) * var(--safe-scale));
+  }
+
   html,
   body,
   #root {

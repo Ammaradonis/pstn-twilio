@@ -72,7 +72,7 @@ const TONE_STYLES: Record<ToastTone, string> = {
 function Toaster() {
   const { toasts, dismiss } = useToast();
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.5rem)] z-50 flex flex-col items-center gap-2 px-2 sm:right-4 sm:top-[calc(env(safe-area-inset-top)+1rem)] sm:items-end sm:px-0">
+    <div className="pointer-events-none fixed inset-x-0 top-[calc(var(--safe-top)+0.5rem)] z-50 flex flex-col items-center gap-2 px-2 sm:right-4 sm:top-[calc(var(--safe-top)+1rem)] sm:items-end sm:px-0">
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} onDismiss={() => dismiss(t.id)} />
       ))}

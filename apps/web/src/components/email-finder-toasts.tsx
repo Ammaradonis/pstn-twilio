@@ -84,7 +84,7 @@ export function EmailFinderToasts({ spreadsheetId, sheetTitle, recent }: Props) 
     <div
       aria-label="Email finder notifications"
       aria-live="polite"
-      className="fixed inset-x-2 bottom-[calc(env(safe-area-inset-bottom)+0.5rem)] z-40 sm:inset-x-auto sm:bottom-[calc(env(safe-area-inset-bottom)+1rem)] sm:left-4 sm:w-[22rem]"
+      className="fixed inset-x-2 bottom-[calc(var(--safe-bottom)+0.5rem)] z-40 sm:inset-x-auto sm:bottom-[calc(var(--safe-bottom)+1rem)] sm:left-4 sm:w-[22rem]"
     >
       <FindNotice
         key={current.rowId}
