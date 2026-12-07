@@ -555,6 +555,33 @@ describe('bootstrap gates', () => {
     expect(softphoneApi.issueCredential).not.toHaveBeenCalled();
   });
 
+  it('registers without a phone number when only calling is blocked', async () => {
+    vi.mocked(softphoneApi.bootstrap).mockResolvedValue({
+      ...BOOTSTRAP_READY,
+      ready: false,
+      registrationReady: true,
+      numbers: [],
+      blockedBy: ['No phone number is owned by this account yet.'],
+    });
+    const bootstrap = await initSoftphone();
+    expect(bootstrap?.ready).toBe(false);
+    expect(softphoneApi.issueCredential).toHaveBeenCalledTimes(1);
+    expect(getState().linkState).not.toBe('disabled');
+    expect(getState().diagnosticNote).toContain('No phone number');
+  });
+
+  it('does not register when the server says registration itself is blocked', async () => {
+    vi.mocked(softphoneApi.bootstrap).mockResolvedValue({
+      ...BOOTSTRAP_READY,
+      ready: false,
+      registrationReady: false,
+      blockedBy: ['This account does not have softphone access.'],
+    });
+    await initSoftphone();
+    expect(getState().linkState).toBe('disabled');
+    expect(softphoneApi.issueCredential).not.toHaveBeenCalled();
+  });
+
   it('does not mint a credential when the microphone is refused', async () => {
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,

@@ -1,0 +1,8 @@
+[Unit]
+Description=Softphone WSS certificate: load renewals and check trust and expiry
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/softphone/infra/hetzner/tls/wss-cert-check.sh

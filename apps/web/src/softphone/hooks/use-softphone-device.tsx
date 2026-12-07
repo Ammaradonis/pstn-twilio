@@ -698,7 +698,7 @@ async function runInit(): Promise<SoftphoneBootstrapDto | null> {
   if (stale()) return null;
   setState({ bootstrap });
 
-  if (!bootstrap.ready) {
+  if (!(bootstrap.registrationReady ?? bootstrap.ready)) {
     // Say exactly what is missing. "Not configured" is an operator fact and the
     // operator is the person reading this page.
     setState({
@@ -708,6 +708,10 @@ async function runInit(): Promise<SoftphoneBootstrapDto | null> {
     });
     return bootstrap;
   }
+  // The device can register (and take an echo test) before the account can place a
+  // call, e.g. before it owns a number. Register, and keep saying what calling lacks;
+  // the dial readiness check keeps the Call button disabled until `ready`.
+  if (!bootstrap.ready) setState({ diagnosticNote: bootstrap.blockedBy.join(' ') });
 
   await requestMicrophone();
   if (stale()) return null;

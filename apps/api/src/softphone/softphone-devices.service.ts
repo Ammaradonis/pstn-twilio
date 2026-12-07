@@ -309,17 +309,26 @@ export class SoftphoneDevicesService {
       this.prisma.user.findUnique({ where: { id: userId }, select: { softphoneAccess: true } }),
     ]);
 
-    const blockedBy: string[] = [];
-    if (!this.config.env.enabled) blockedBy.push('SOFTPHONE_ENABLED is off on the server.');
+    // What stops this device from registering at all. Registration (and an echo test)
+    // needs no phone number and no bridge; only placing a call does.
+    const registrationBlockedBy: string[] = [];
+    if (!this.config.env.enabled)
+      registrationBlockedBy.push('SOFTPHONE_ENABLED is off on the server.');
     if (!this.config.env.wssUrl)
-      blockedBy.push('SOFTPHONE_WSS_URL is not set, so browsers cannot reach the SIP server.');
+      registrationBlockedBy.push(
+        'SOFTPHONE_WSS_URL is not set, so browsers cannot reach the SIP server.',
+      );
+    if (!user?.softphoneAccess)
+      registrationBlockedBy.push('This account does not have softphone access.');
+
+    const blockedBy = [...registrationBlockedBy];
     if (!this.config.bridgeReady)
       blockedBy.push('SOFTPHONE_BRIDGE_SECRET is not set, so call events cannot be received.');
     if (numbers.length === 0) blockedBy.push('No phone number is owned by this account yet.');
-    if (!user?.softphoneAccess) blockedBy.push('This account does not have softphone access.');
 
     return {
       ready: blockedBy.length === 0,
+      registrationReady: registrationBlockedBy.length === 0,
       blockedBy,
       settings,
       numbers: numbers.map((number) => ({

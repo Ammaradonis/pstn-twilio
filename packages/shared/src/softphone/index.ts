@@ -192,6 +192,13 @@ export interface SoftphoneRegistrationDto {
 export interface SoftphoneBootstrapDto {
   /** False when the operator has not finished configuring the server or carrier. */
   ready: boolean;
+  /**
+   * True when this device may register even though `ready` may be false: the server is
+   * enabled, has a WSS URL, and the account has softphone access. Registration and an
+   * echo test need no phone number; only placing a call does. Older APIs omit it, in
+   * which case clients fall back to `ready`.
+   */
+  registrationReady?: boolean;
   /** Human-readable reasons `ready` is false. Never contains a secret or a host. */
   blockedBy: string[];
   settings: SoftphoneSettingsDto;
