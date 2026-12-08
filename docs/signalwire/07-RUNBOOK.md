@@ -22,7 +22,20 @@ Steps 1–8 were run on 2026-12-08 (A-1…A-4, A-7…A-9). Admin access to the n
   `agent.pem` (the TLS carrier profile needs it; the TLS deploy hook refreshes it) and
   `/var/lib/freeswitch/certs` (without it, DTLS calls fail `INCOMPATIBLE_DESTINATION`).
 - **coturn** logs to stdout (the container has no writable `/var/log`).
-- **Gateway:** `caller-id-in-from=false`. SignalWire requires the From user to be the endpoint
+- **Port 5093 (added 2026-12-08 20:05 UTC):** SignalWire sends in-dialog requests (BYE,
+  re-INVITE) to the gateway's Contact, `<sip:gw+sw_main@sip-signalwire.bestsoftphone.site:5093;transport=tls>`,
+  not over the registration connection. With 5093 shut, a far-end hang-up reached the switch only
+  after a ~4.7 s fallback. Now nftables admits 5093 only from the set `signalwire_sip4`, which
+  `firewall/refresh-signalwire-sip.sh` fills from the names SignalWire documents
+  (`sip.`/`relay.`/`firewall.signalwire.com`) plus the space's SIP domain, every 15 min and after
+  every nftables load. The Hetzner rule is 5093/tcp IPv4 only. From anywhere else 5093 still drops.
+- **nftables.service** was enabled but not running (rules had been loaded with `nft -f`), so
+  `systemctl reload nftables` refused. Use `systemctl start nftables` once; reloads work after that.
+- **Terraform:** `hcloud_server.media` ignores `user_data` drift. A CRLF checkout of
+  `cloud-init.yaml` had planned a **replacement of the running server**. Always read the plan:
+  it must say 0 to add, 0 to destroy unless a rebuild is intended.
+- **Gateway:** `contact-host=$${signalwire_domain}` (the certificate's name) and no
+  `contact-params` (it repeated `transport=tls` in the Contact URI). `caller-id-in-from=false`. SignalWire requires the From user to be the endpoint
   username (a number there is answered 407 on every attempt); callees see the endpoint's Send As.
 - **Caller IDs:** any E.164 number SignalWire confirms (the verified one is +43…4041); only
   **destinations** are limited to US/Canada.
@@ -78,7 +91,17 @@ the operator machine, write them to the host's `signalwire.env` and to Fly in on
 
 `cd infra/signalwire/terraform && terraform init && terraform plan -var admin_cidrs='["<your /32>"]' -var ssh_public_key="$(cat ~/.ssh/signalwire_key.pub)"` → review → `terraform apply`.
 Then copy `infra/signalwire/` to `/opt/pstn-signalwire/` on the new host, render
-`firewall/nftables.conf` (replace `ADMIN_CIDRS`), `nft -f`, persist it.
+`firewall/nftables.conf` (replace `ADMIN_CIDRS`) into `/etc/nftables.conf`, then install the
+SignalWire allowlist and start both:
+
+```sh
+cd /opt/pstn-signalwire/firewall
+install -m 0755 refresh-signalwire-sip.sh /opt/pstn-signalwire/firewall/refresh-signalwire-sip.sh
+install -m 0644 signalwire-sip-allow.service signalwire-sip-allow.timer /etc/systemd/system/
+install -D -m 0644 nftables.service.d/signalwire-sip.conf /etc/systemd/system/nftables.service.d/signalwire-sip.conf
+systemctl daemon-reload && systemctl enable --now nftables signalwire-sip-allow.timer
+nft list set inet signalwire signalwire_sip4    # must list SignalWire addresses
+```
 
 ## 4. DNS + TLS (A-7)
 

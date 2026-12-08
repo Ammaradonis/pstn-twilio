@@ -1,7 +1,8 @@
 # 11 — Final report
 
-Date: 2026-12-08, updated 19:40 UTC after the approved bring-up (A-1…A-4, A-7…A-10). Phase 0
-(audit) and Phase 1 (foundation) are in commit `fa80d67`; the platform is **deployed and enabled**.
+Date: 2026-12-08, updated 20:35 UTC after the approved bring-up (A-1…A-4, A-7…A-10) and the first
+answered PSTN call. Phase 0 (audit) and Phase 1 (foundation) are in commit `fa80d67`; the
+hang-up and audio-report fixes are in `0e1448a`. The platform is **deployed and enabled**.
 Gate-by-gate evidence: [10-GATES](10-GATES.md). Approvals: [06-APPROVALS](06-APPROVALS.md).
 
 ## A. Architecture (as deployed)
@@ -17,9 +18,11 @@ Gate-by-gate evidence: [10-GATES](10-GATES.md). Approvals: [06-APPROVALS](06-APP
   for the API; Let's Encrypt on the host, with an hourly renew/reload timer.
 - **Network.** nftables `table inet signalwire`, policy drop: 22 from the admin CIDR, 7443/tcp (WSS),
   20000–20200/udp (RTP), 3478 udp/tcp + 5349/tcp (TURN), 49300–49400/udp (relays). The Hetzner
-  firewall `pstn-signalwire-fw` mirrors it. The carrier trunk is an outbound TLS registration, so no
-  carrier port is open; Event Socket is loopback-only. An external probe found 5090/5092/5093/8021
-  closed and 7443/3478/5349/22 open.
+  firewall `pstn-signalwire-fw` mirrors it. The carrier trunk is an outbound TLS registration.
+  Since 2026-12-08 20:05 UTC, 5093/tcp (the gateway's TLS Contact) also admits **SignalWire's
+  signalling addresses only** (set `signalwire_sip4`, refreshed from DNS every 15 min), so
+  SignalWire's in-dialog BYE arrives directly. Event Socket is loopback-only. An external probe
+  (before 20:05) found 5090/5092/5093/8021 closed and 7443/3478/5349/22 open.
 - **Database.** Same Supabase server, schema `pstn`: 15 `signalwire_*` tables + 4 enums
   (CREATE-only migration, no foreign key to existing tables). Reads `users` and
   `do_not_call_numbers` read-only.
@@ -42,16 +45,37 @@ Socket.IO events, web Voice SDK runtime, CSP, Fly config and release command; th
 (config tree, compose, nftables persisted + live, containers, sofia profiles, `bulkvs` gateway),
 its repository tree and env names.
 
-**No existing Twilio or BulkVS infrastructure was modified.**
+**No Twilio or BulkVS configuration, secret, resource or host was modified. The Twilio API
+was, however, rebuilt and restarted twice by the repository's own CI** (next bullet).
 
-- **Twilio, re-checked 2026-12-08 19:20 UTC.** `pstn-twilio-api`'s machine, image, instance,
-  config hash, env hash and 52-secret digest list are identical to the snapshot taken before any
-  work. Health is `ok` with uptime 84 156 s (no restart). No Twilio API write was made; the only
-  Twilio calls were read-only GETs. Those GETs show the **Twilio account itself is inactive**
-  (20003, "status 4"). That is a Twilio account state, also seen 2026-11-28; this work did not cause it.
-- **BulkVS, re-checked 2026-12-08 19:20 UTC (read-only SSH).** FreeSWITCH conf-tree hash, compose
-  hash, `/etc/nftables.conf` (unchanged since 12-07 13:37), the live `inet softphone` table
-  (stateless hash, 21 rules) and the `bulkvs` gateway (UP) all match the baseline. Nothing was
+- **Twilio, re-checked 2026-12-08 20:30 UTC.** `ci.yml` redeploys `pstn-twilio-api` on every push
+  to `main` that touches its build inputs (`apps/api/`, `packages/shared/`, …). GitHub Actions had
+  been assumed billing-locked, but it runs again. Two pushes that carried SignalWire code
+  therefore redeployed it:
+  - the owner's 19:16 push, which included `fa80d67`: deploy 19:18–19:22
+  - `0e1448a` at 20:21: deploy 20:23–20:26
+
+  Same machine, region and size; the **env hash and the 52-secret digest list are identical** to
+  the pre-work snapshot. Image, instance and config hash changed with each deploy. Against the
+  pre-work deploy (`dfe98ec`), the build inputs differ **only additively**:
+  - SignalWire files
+  - schema models
+  - 3 scripts
+  - `.dockerignore` lines
+  - one `export` in shared
+
+  `AppModule` imports nothing from SignalWire. The release command (`prisma migrate deploy`) had
+  nothing new to apply, and the app started normally (health `ok`). No Twilio API write was made;
+  the only Twilio calls were read-only GETs. Those show the **Twilio account itself is inactive**
+  (20003, "status 4"). That is a Twilio account state, also seen 2026-11-28; this work did not
+  cause it.
+
+  To keep SignalWire pushes from rebuilding the Twilio API, `ci.yml`'s path filter could exclude
+  SignalWire-only paths. That is a change to the Twilio pipeline, so it awaits the owner's OK.
+
+- **BulkVS, re-checked 2026-12-08 20:30 UTC (read-only SSH).** FreeSWITCH conf-tree hash, compose
+  hash, `/etc/nftables.conf` (hash; unchanged since 12-07 13:37), the live `inet softphone` table
+  (stateless hash, 21 rules) and the containers (up 26 h) all match the baseline. Nothing was
   installed on that host; SignalWire runs on its own server.
 - **Schema (A-1, applied 2026-12-08 ~10:30 UTC).** A read-only fingerprint of every existing object
   in `pstn` (47 tables incl. owner/ACL/RLS, 606 columns, 146 indexes, 94 constraints, 64 enum
@@ -105,25 +129,35 @@ its repository tree and env names.
   - `caller-id-in-from`
   - nftables `flush ruleset`
   - a regex literal with irregular whitespace (lint)
+- **Defects found on the first answered call (19:44) and fixed** (`0e1448a`, applied 20:05 UTC):
+  - **far-end hang-up took ~4.7 s to reach the browser.** SignalWire sends the BYE to the gateway's
+    Contact (5093/tcp), which no firewall admitted, so it fell back. Fix: 5093 admits SignalWire's
+    addresses only, and the Contact names our certificate host. Confirmation pending on the next
+    far-end hang-up (SIP trace on until 22:07 UTC)
+  - **the browser's end-of-call audio report was all null.** It was read after JsSIP had closed
+    the connection. Now sampled every 4 s during the call, with per-direction audio level and
+    seconds (levels only) and the concealed share (+3 web, +2 runtime, +3 DTO, +1 infra tests)
+  - Terraform would have **replaced the running media server** over a CRLF `user_data` diff;
+    caught in the plan, now ignored (`lifecycle.ignore_changes`)
 
 ## D. Tests (actual results, 2026-12-08)
 
-| Layer                                                | Result                                                                                                                                                                                                                               |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Unit + integration — API SignalWire (9 files)        | **90 passed** (crypto, XML, CDR, intents, calls, admin 4, HTTP e2e through the real module, infra-vs-API consistency, preservation)                                                                                                  |
-| Unit — shared policy + state machine                 | **92 passed**; whole shared package **231/231**                                                                                                                                                                                      |
-| Web — SignalWire transport, runtime, API client, CSP | **26 passed** (incl. 2 new race tests) + CSP origins 9/9                                                                                                                                                                             |
-| Host agent (Python)                                  | **14 passed**                                                                                                                                                                                                                        |
-| Full suites (Twilio + BulkVS + console + SignalWire) | API **729/729** (60 files: the 725 from before + 4 admin); web **462/462** (42 files: the 460 from before + 2 race tests); typecheck clean (API, web); lint clean on every committed file                                            |
-| **Live — page load (production)**                    | `https://bestsoftphone.site/signalwire` 200; CSP `connect-src` serves the 3 origins; 0 console errors in real Chromium                                                                                                               |
-| **Live — registration**                              | Real Chromium "Registered" on production at 19:18 and 19:22 UTC (Let's Encrypt WSS, digest via the live XML directory)                                                                                                               |
-| **Live — echo / media** (3 calls)                    | ~600 RTP packets each way per 12 s, 0 lost, jitter ≤ 12 ms; echoed audio energy 0.56 → 0.94; DTLS 1.2, SRTP `AES_CM_128_HMAC_SHA1_80`, opus; pair srflx/udp → host, RTT 23–94 ms; CDR `NORMAL_CLEARING`/200                          |
-| **Live — TURN**                                      | relay-only gathering with API-minted credentials → 2 relay candidates (2.31.101.163) via `turn:3478` and `turns:5349`                                                                                                                |
-| **Live — revoke**                                    | 6 device revocations → 6 `flush_registration` commands run by the agent → 0 registrations on the switch                                                                                                                              |
-| **Live — carrier**                                   | `sw_main` REGED/UP over TLS, OPTIONS ping 1/1/1                                                                                                                                                                                      |
-| **Live — PSTN call (A-10, one call, 18:58 UTC)**     | SignalWire voice log: `relay_sip_call` → `relay_pstn_call` from **+436…4041** to …6726, 4.6 s, unanswered, **declined SIP 603** (`CALL_REJECTED`), charge **$0.00**; portal record closed from the CDR (REJECTED, 603). Not repeated |
-| Live — DTMF, hold/resume, carrier codec              | **not run** (need an answered PSTN call)                                                                                                                                                                                             |
-| Twilio / BulkVS preservation                         | fingerprints identical at the end (B)                                                                                                                                                                                                |
+| Layer                                                | Result                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit + integration — API SignalWire (10 files)       | **94 passed** (crypto, XML, CDR, intents, calls, admin 4, HTTP e2e through the real module, infra-vs-API consistency incl. the 5093 allowlist, media DTO 3, preservation)                                                                                                                                                                                           |
+| Unit — shared policy + state machine                 | **92 passed**; whole shared package **231/231**                                                                                                                                                                                                                                                                                                                     |
+| Web — SignalWire transport, runtime, API client, CSP | **31 passed** (incl. 2 race tests, 2 end-of-call media tests, 3 media-summary tests) + CSP origins 9/9                                                                                                                                                                                                                                                              |
+| Host agent (Python)                                  | **14 passed**                                                                                                                                                                                                                                                                                                                                                       |
+| Full suites (Twilio + BulkVS + console + SignalWire) | API **733/733** (61 files); web **467/467** (43 files); typecheck clean (API, web); lint clean on every committed file                                                                                                                                                                                                                                              |
+| **Live — page load (production)**                    | `https://bestsoftphone.site/signalwire` 200; CSP `connect-src` serves the 3 origins; 0 console errors in real Chromium                                                                                                                                                                                                                                              |
+| **Live — registration**                              | Real Chromium "Registered" on production at 19:18 and 19:22 UTC (Let's Encrypt WSS, digest via the live XML directory)                                                                                                                                                                                                                                              |
+| **Live — echo / media** (4 calls)                    | ~600 RTP packets each way per 12 s, 0 lost, jitter ≤ 18 ms; DTLS 1.2, SRTP `AES_CM_128_HMAC_SHA1_80`, opus; pair srflx/udp → host, RTT 23–94 ms; CDR `NORMAL_CLEARING`/200. After `0e1448a` the browser report carries levels (20:22: received 0.31 / 11.3 s, microphone 0.34 / 14.8 s, 0.1 % concealed)                                                            |
+| **Live — TURN**                                      | relay-only gathering with API-minted credentials → 2 relay candidates (2.31.101.163) via `turn:3478` and `turns:5349`                                                                                                                                                                                                                                               |
+| **Live — revoke**                                    | 6 device revocations → 6 `flush_registration` commands run by the agent → 0 registrations on the switch                                                                                                                                                                                                                                                             |
+| **Live — carrier**                                   | `sw_main` REGED/UP over TLS, OPTIONS ping 1/1/1                                                                                                                                                                                                                                                                                                                     |
+| **Live — PSTN calls**                                | 18:58 (approved A-10, to the Twilio 667 line): declined **SIP 603**, $0.00 (that Twilio account is inactive). **19:43:59 (owner)** to …3795 from +436…4041: 183 at 5 s, **answered by a person** at 18 s, 36 s connected, far-end hang-up, NORMAL_CLEARING/200; carrier codec **PCMU**; SignalWire QoS 100 % both legs, 0 lost, 0 flaws; billed 31.5 s, **$0.0051** |
+| Live — DTMF, hold/resume                             | **not run**                                                                                                                                                                                                                                                                                                                                                         |
+| Twilio / BulkVS preservation                         | fingerprints identical at the end (B)                                                                                                                                                                                                                                                                                                                               |
 
 ## E. Cost
 
@@ -133,7 +167,7 @@ its repository tree and env names.
 | Hetzner server           | cx23 fsn1 **€5.49 net / €6.588 gross per month** (Hetzner API), 20 TB traffic included, €1.00 net/TB beyond; primary IPv4 €0.50/month (03 plan) |
 | Fly                      | 1 always-on shared-cpu-1x 512 MB machine (iad) in the new Fly account, at Fly's list price (not looked up here)                                 |
 | SignalWire number rental | $0 (the verified caller ID is used)                                                                                                             |
-| SignalWire spend so far  | **$0.00** (the only carrier leg was unanswered: voice-log charge 0.0; echo calls never reach SignalWire)                                        |
+| SignalWire spend so far  | **$0.0051** (the owner's 19:44 call, voice-log charge; the 18:58 attempt was $0.00; echo calls never reach SignalWire)                          |
 | Outbound minutes         | $0.0030 SIP + $0.0080 local = $0.0110/min (sum inferred; increment not documented)                                                              |
 | Inbound / recording      | $0 (not enabled)                                                                                                                                |
 | TURN bandwidth           | inside the server's 20 TB; ~39 MB/hour/direction per relayed call                                                                               |
@@ -141,14 +175,16 @@ its repository tree and env names.
 
 ## F. Remaining blockers
 
-| Gate(s)                                                                                | Needs                                                                                                                                                                                                            |
-| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Outbound PSTN, DTMF, carrier codec, provider reconciliation, carrier-leg ghost cleanup | **Owner decision:** a reachable US/Canada destination for the retry of A-10. The approved 667 line cannot answer while its Twilio account is inactive. Either reactivate Twilio (Console) or name another number |
-| Echo heard by a person                                                                 | **Owner action** (free): `/signalwire/diagnostics` → Run echo test, and listen                                                                                                                                   |
-| Hold/resume                                                                            | exercise on the next answered call                                                                                                                                                                               |
-| Registration renew                                                                     | keep a session open > 5 minutes (free)                                                                                                                                                                           |
-| SignalWire trial status / balance                                                      | **SignalWire dashboard** check (not readable by API)                                                                                                                                                             |
-| Recording, inbound + voicemail, E911, international, limits                            | **A-11** decisions (each separate)                                                                                                                                                                               |
+| Gate(s)                                                     | Needs                                                                                                       |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Prompt remote hang-up (confirmation)                        | the next call where the **other side** hangs up (SIP trace on until 22:07 UTC)                              |
+| DTMF, hold/resume                                           | exercise on an answered call (an IVR for DTMF)                                                              |
+| Provider cost reconciliation                                | **not implemented**: SignalWire's per-call cost ($0.0051 for 19:44) is not fetched into the call record yet |
+| Twilio API rebuilt by CI on SignalWire pushes               | **Owner decision:** exclude SignalWire-only paths from `ci.yml`'s deploy filter (a Twilio pipeline change)  |
+| Echo heard by a person                                      | **Owner action** (free): `/signalwire/diagnostics` → Run echo test, and listen                              |
+| Registration renew                                          | keep a session open > 5 minutes (free)                                                                      |
+| SignalWire trial status / balance                           | **SignalWire dashboard** check (not readable by API)                                                        |
+| Recording, inbound + voicemail, E911, international, limits | **A-11** decisions (each separate)                                                                          |
 
 ## G. Final readiness statement
 
@@ -158,15 +194,19 @@ its repository tree and env names.
    the live XML directory.
 3. **Is the SIP connection trusted?** **Yes.** A Let's Encrypt certificate on
    `sip-signalwire.bestsoftphone.site:7443`, accepted by Chromium's default checks.
-4. **Is two-way audio verified?** **Yes, between the browser and the call server**: echo test, ~600
-   packets each way, 0 loss, echoed audio measured, DTLS-SRTP. Not yet across the carrier, and not
-   yet heard by a person.
+4. **Is two-way audio verified?** **Yes, end to end.** Browser ⇄ call server: echo tests, ~600
+   packets each way per 12 s, 0 loss, audio levels measured both ways, DTLS-SRTP. Across the
+   carrier (19:44 call): SignalWire's QoS shows 1,626 packets to and 1,758 from the callee, 0 lost,
+   quality 100 % both legs, and the owner reports the callee picked up. No recording exists (none
+   was made).
 5. **Does the SignalWire gateway work?** **Yes.** REGED/UP over TLS, and it carried a real call into
    SignalWire, which placed the PSTN leg with the verified caller ID.
-6. **Can one authorized PSTN call be completed?** **Not yet.** The one approved call went out and
-   was declined (603) by the destination, whose Twilio account is inactive. It needs a reachable
-   destination.
+6. **Can one authorized PSTN call be completed?** **Yes.** The owner's call at 19:43:59 UTC to
+   …3795 was answered by a person, stayed connected 36 s and ended normally (NORMAL_CLEARING), at
+   **$0.0051**. (The first approved attempt, to the inactive Twilio 667 line, was declined 603.)
 7. **Are inbound calls ready?** **No.** Deliberately not enabled (no number; A-11).
-8. **Are Twilio and BulkVS completely unchanged?** **Yes.** Both fingerprints were identical at the
-   end, and no Twilio or BulkVS resource, configuration or credential was changed. Separately, the
-   Twilio account is currently inactive on Twilio's side.
+8. **Are Twilio and BulkVS completely unchanged?** **BulkVS: yes**, its fingerprint is identical.
+   **Twilio: not completely.** No Twilio resource, configuration, env value or secret changed.
+   But the repository's CI rebuilt and restarted the Twilio API twice on pushes that carried the
+   SignalWire code (§B). The new build differs only additively, and the Twilio app does not load
+   any of it. Separately, the Twilio account is inactive on Twilio's side.

@@ -3,7 +3,7 @@
 Each step below changes something outside the repository, costs money, or affects production.
 Each needs the owner's explicit "yes" for that step; approving one does not approve the next.
 
-Status (2026-12-08 19:25 UTC):
+Status (2026-12-08 20:30 UTC):
 
 - **A-1** approved and applied (evidence in 11-FINAL-REPORT §B).
 - **A-2** approved and done: `pstn-signalwire-api` lives in a **separate Fly account, org
@@ -21,9 +21,13 @@ Status (2026-12-08 19:25 UTC):
   `signalwire-api`.
 - **A-8** approved and done: the CSP line shipped with commit `fa80d67` (CF Pages, verified live).
 - **A-9** approved and done: `SIGNALWIRE_PLATFORM_ENABLED=true`.
-- **A-10** approved (destination: the owner's Twilio 667 line, ~$0.011/min). **One call placed**
-  18:58 UTC: declined with SIP 603 at the far end, $0.00, because the 667 line's Twilio account is
-  not active. Not repeated. A new call needs the owner to name a reachable destination.
+- **A-10** done. The approved attempt to the owner's Twilio 667 line (18:58 UTC) was declined
+  with SIP 603, $0.00, because that Twilio account is inactive. The owner then placed a call
+  themselves (19:44 UTC, to …3795): answered by a person, 36 s, $0.0051 (11-FINAL-REPORT §D).
+- **Hang-up fix** (owner: "fix it first", 2026-12-08 ~20:00 UTC; applied 20:05): TCP 5093 admits
+  SignalWire's signalling addresses only (host nftables set `signalwire_sip4`, refreshed from DNS
+  every 15 min; Hetzner rule 5093/tcp IPv4), gateway `contact-host` = our certificate's name.
+  A bounded SIP trace of the carrier profile runs until 22:07 UTC to confirm it on the next call.
 - **A-11** not approved.
 
 | ID   | Action (exact)                                                                                                                                                                                                                         | Impact                                                                                                                                     | Cost                            | Reversible by                                                |
