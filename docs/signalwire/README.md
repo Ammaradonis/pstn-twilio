@@ -3,9 +3,10 @@
 A third, independent calling platform beside the Twilio console and the FreeSWITCH + BulkVS
 softphone. It is **not a migration** and never takes over either existing system.
 
-**Status on 2026-12-08: Phase 0 (audit) and Phase 1 (isolated foundation) are done in code. Nothing
-is deployed, provisioned or bought.** The web route ships with the site, but until the SignalWire
-API is deployed it honestly reports "SignalWire API unreachable".
+**Status on 2026-12-08 (19:40 UTC): live and enabled.** API on Fly (`pstn-signalwire-api`), call
+server on its own Hetzner host (2.31.101.163), page at https://bestsoftphone.site/signalwire. Real-browser
+registration, TURN and two-way audio (echo test) are verified on production; the first PSTN call
+is still open (the approved destination could not answer). See [11-FINAL-REPORT](11-FINAL-REPORT.md).
 
 | Read                                                      | For                                             |
 | --------------------------------------------------------- | ----------------------------------------------- |

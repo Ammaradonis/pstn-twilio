@@ -3,12 +3,28 @@
 Each step below changes something outside the repository, costs money, or affects production.
 Each needs the owner's explicit "yes" for that step; approving one does not approve the next.
 
-Status: **A-1 approved and applied 2026-12-08** (evidence in 11-FINAL-REPORT §B). **A-2 approved
-2026-12-08, partly done**: the app `pstn-signalwire-api` was created 2026-12-08 in a **separate Fly
-account, org `goftheweek`** (the old org `personal`, which holds `pstn-twilio-api`, is locked by a
-GitHub-SSO setting). It has 0 machines. Its deploy token is env.txt `FLY_SIGNALWIRE_API_TOKEN`
-(`FLY_API_TOKEN` belongs to the other account and is refused there). Secrets and deploy wait for the
-owner's go-ahead. Nothing else has been approved or done.
+Status (2026-12-08 19:25 UTC):
+
+- **A-1** approved and applied (evidence in 11-FINAL-REPORT §B).
+- **A-2** approved and done: `pstn-signalwire-api` lives in a **separate Fly account, org
+  `goftheweek`** (the org holding `pstn-twilio-api` is locked by a GitHub-SSO setting); deploy token
+  env.txt `FLY_SIGNALWIRE_API_TOKEN`. Secrets set, deployed (`--ha=false`, 1 machine).
+- **A-3** approved and done: `pstn-signalwire-media` 2.31.101.163 (cx23, fsn1, delete protection),
+  firewall `pstn-signalwire-fw` + host nftables. It sits in the **same Hetzner project** as the BulkVS
+  host (the only project token available); it shares nothing else with it.
+- **A-4** approved and done: SIP endpoint `pstn-signalwire-main`, Send As = the verified caller ID.
+- **A-5** not approved and not needed so far: SignalWire carried a PSTN leg to an unverified number.
+- **A-6** not needed: SignalWire accepted the verified caller ID as Send As.
+- **A-7** approved and done: 4 new DNS-only records (`signalwire-api` A + AAAA → Fly's shared IPs;
+  `sip-signalwire` A and `turn-signalwire` A → 2.31.101.163); no existing record changed. Let's
+  Encrypt certificate on the host (ACME account without an e-mail) + Fly certificate for
+  `signalwire-api`.
+- **A-8** approved and done: the CSP line shipped with commit `fa80d67` (CF Pages, verified live).
+- **A-9** approved and done: `SIGNALWIRE_PLATFORM_ENABLED=true`.
+- **A-10** approved (destination: the owner's Twilio 667 line, ~$0.011/min). **One call placed**
+  18:58 UTC: declined with SIP 603 at the far end, $0.00, because the 667 line's Twilio account is
+  not active. Not repeated. A new call needs the owner to name a reachable destination.
+- **A-11** not approved.
 
 | ID   | Action (exact)                                                                                                                                                                                                                         | Impact                                                                                                                                     | Cost                            | Reversible by                                                |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- | ------------------------------------------------------------ |

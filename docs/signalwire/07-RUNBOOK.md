@@ -4,6 +4,34 @@ Run only the steps whose approval (06-APPROVALS) has been given, in this order. 
 with a check that must pass before the next. **Never** run anything here against the BulkVS host
 (2.31.210.157) or with `~/.ssh/hetzner_key`.
 
+## As built (2026-12-08): where reality differed from the plan
+
+Steps 1–8 were run on 2026-12-08 (A-1…A-4, A-7…A-9). Admin access to the new host:
+`ssh -i ~/.ssh/signalwire_key -o IdentitiesOnly=yes root@2.31.101.163` (from the admin CIDR only).
+
+- **Fly:** a separate Fly account (org `goftheweek`), token env.txt `FLY_SIGNALWIRE_API_TOKEN`;
+  deploy with `--ha=false` (one machine); `DATABASE_URL` carries `connection_limit=2`.
+- **Hetzner:** same project as the BulkVS host (the only project token available); image `debian-13`.
+  hcloud ≥ 1.71 reads the unattached primary IP back as "unassigned", hence `ignore_changes` on it.
+- **Docker on Debian 13:** install `docker-cli` and `docker-buildx` as well (BuildKit is required).
+- **nftables:** the file replaces only `table inet signalwire` (never `flush ruleset`, which would
+  drop Docker's own tables); its forward chain admits `docker0` so image builds reach the network.
+- **Line endings:** `infra/signalwire/**` must stay LF (`.gitattributes`). A CRLF copy breaks every
+  shell script and `modules.conf` (the build fails with "MISSING MODULE").
+- **FreeSWITCH image:** needs `libminiupnpc-dev`/`libnatpmp-dev` to build. The entrypoint creates
+  `agent.pem` (the TLS carrier profile needs it; the TLS deploy hook refreshes it) and
+  `/var/lib/freeswitch/certs` (without it, DTLS calls fail `INCOMPATIBLE_DESTINATION`).
+- **coturn** logs to stdout (the container has no writable `/var/log`).
+- **Gateway:** `caller-id-in-from=false`. SignalWire requires the From user to be the endpoint
+  username (a number there is answered 407 on every attempt); callees see the endpoint's Send As.
+- **Caller IDs:** any E.164 number SignalWire confirms (the verified one is +43…4041); only
+  **destinations** are limited to US/Canada.
+- **CDR:** `json_cdr` `encode=true`. With `false`, FreeSWITCH 1.11.4 posted raw JSON labelled as a
+  form and the API answered 400 (the host agent re-delivered the stranded record after the fix).
+- **ACME:** `issue.sh` without an e-mail argument registers the account without an e-mail.
+- **Web:** the SIP runtime ignores a superseded transport. React StrictMode's double mount (dev
+  only) had issued a second credential that revoked the one registering.
+
 ## 0. Local proof (no approval needed)
 
 ```sh
@@ -36,7 +64,7 @@ FS_SECRET="$(openssl rand -base64 48 | tr -d '\n=/+')"
 TURN_SECRET="$(openssl rand -base64 48 | tr -d '\n=/+')"
 fly secrets set --app pstn-signalwire-api --stage \
   SIGNALWIRE_FS_SHARED_SECRET="$FS_SECRET" SIGNALWIRE_TURN_SECRET="$TURN_SECRET"
-fly deploy --config deploy/signalwire/fly.toml --dockerfile deploy/signalwire/api.Dockerfile --remote-only
+fly deploy . --config deploy/signalwire/fly.toml --dockerfile deploy/signalwire/api.Dockerfile --remote-only --ha=false -a pstn-signalwire-api
 ```
 
 Keep `$FS_SECRET` and `$TURN_SECRET` for step 5 (`fly secrets` never shows them again; generate them on
@@ -55,7 +83,8 @@ Then copy `infra/signalwire/` to `/opt/pstn-signalwire/` on the new host, render
 ## 4. DNS + TLS (A-7)
 
 Create the three records (03 §DNS). Wait for resolution. On the host:
-`/opt/pstn-signalwire/tls/issue.sh <acme email>`; enable `signalwire-tls-reload.timer`.
+`/opt/pstn-signalwire/tls/issue.sh [acme email]` (optional; without it the ACME account has no
+e-mail); enable `signalwire-tls-reload.timer`.
 Check: `openssl s_client -connect sip-signalwire.bestsoftphone.site:7443 -servername sip-signalwire.bestsoftphone.site` shows a Let's Encrypt chain (after step 5).
 
 ## 5. Switch (no carrier yet)
@@ -91,7 +120,13 @@ gateway `sw_main` (the API confirms it against SignalWire, read-only).
 
 One call, to the number the owner names, from Dial. Record: SIP progress (180/183), answer, audio
 both ways, hang-up from each side on separate calls, the CDR row, `sipResponseCode`, codec, and the
-SignalWire voice log entry. Only then mark G-PSTN VERIFIED in 10-GATES.
+SignalWire voice log entry (`GET /api/voice/logs`, read-only; SIP-endpoint calls do not appear in
+the LaML `Calls` list). Only then mark G-PSTN VERIFIED in 10-GATES.
+
+2026-12-08 18:58 UTC: the one approved call (to the owner's Twilio 667 line) was declined with SIP
+603, unanswered, $0.00. SignalWire did place the PSTN leg from …4041, but the 667 line's Twilio
+account is not active and refuses calls. Not repeated; the next attempt needs a reachable
+destination the owner names.
 
 ## Diagnostics
 
