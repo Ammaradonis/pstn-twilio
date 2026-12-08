@@ -94,6 +94,12 @@ export class SignalwireMediaSummaryDto {
   @IsOptional() @IsNumber() packetsLost?: number | null;
   @IsOptional() @IsNumber() jitterMs?: number | null;
   @IsOptional() @IsNumber() roundTripMs?: number | null;
+  // Audio presence per direction (RMS level 0–1, seconds); levels only, never audio.
+  @IsOptional() @IsNumber() @Min(0) @Max(1) audioInLevel?: number | null;
+  @IsOptional() @IsNumber() @Min(0) @Max(86_400) audioInSeconds?: number | null;
+  @IsOptional() @IsNumber() @Min(0) @Max(1) audioOutLevel?: number | null;
+  @IsOptional() @IsNumber() @Min(0) @Max(86_400) audioOutSeconds?: number | null;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) concealedPercent?: number | null;
 }
 
 export class SignalwireCallReportDto {

@@ -21,7 +21,12 @@
     <param name="proxy" value="__SW_SIP_DOMAIN__"/>
     <param name="register" value="true"/>
     <param name="register-transport" value="tls"/>
-    <param name="contact-params" value="transport=tls"/>
+    <!-- The Contact SignalWire uses for in-dialog requests (BYE, re-INVITE):
+         sip:gw+sw_main@<signalwire_domain>:5093;transport=tls. A host name, not the IP, so
+         SignalWire's TLS client can verify our Let's Encrypt certificate. Port 5093 admits only
+         SignalWire's addresses (firewall/nftables.conf). No contact-params: FreeSWITCH already
+         adds transport=tls, and a repeated URI parameter is invalid. -->
+    <param name="contact-host" value="$${signalwire_domain}"/>
     <param name="expire-seconds" value="600"/>
     <param name="retry-seconds" value="30"/>
     <!-- OPTIONS keepalive: gives the heartbeat a real UP/DOWN, not a guess. -->

@@ -91,12 +91,20 @@ class FakeCall implements SwCall {
   on(listener: (event: SwCallEvent) => void) {
     this.listeners.push(listener);
   }
+  pc: RTCPeerConnection | null = null;
   peerConnection() {
-    return null;
+    return this.pc;
   }
   emit(event: SwCallEvent) {
     for (const listener of this.listeners) listener(event);
   }
+}
+
+function statsPc(reports: Record<string, unknown>[], iceConnectionState: string) {
+  return {
+    iceConnectionState,
+    getStats: async () => new Map(reports.map((report) => [String(report.id), report])),
+  } as unknown as RTCPeerConnection;
 }
 
 class FakeTransport implements SwTransport {
@@ -341,5 +349,88 @@ describe('mount, release, mount (React StrictMode; leaving and returning mid-sta
     live.setLink('registered');
     old.setLink('registration-failed'); // late REGISTER answer for the superseded credential
     expect(useSwPhone.getState().link).toBe('registered');
+  });
+});
+
+describe('end-of-call media report', () => {
+  const LIVE = [
+    { id: 't1', type: 'transport', dtlsState: 'connected', selectedCandidatePairId: 'p1' },
+    {
+      id: 'p1',
+      type: 'candidate-pair',
+      state: 'succeeded',
+      nominated: true,
+      localCandidateId: 'l1',
+    },
+    { id: 'l1', type: 'local-candidate', candidateType: 'srflx', protocol: 'udp' },
+    { id: 'c1', type: 'codec', mimeType: 'audio/opus' },
+    {
+      id: 'in1',
+      type: 'inbound-rtp',
+      kind: 'audio',
+      codecId: 'c1',
+      packetsReceived: 1800,
+      packetsLost: 0,
+      totalAudioEnergy: 0.9,
+      totalSamplesDuration: 36,
+    },
+    { id: 'out1', type: 'outbound-rtp', kind: 'audio', packetsSent: 1810 },
+    {
+      id: 'ms1',
+      type: 'media-source',
+      kind: 'audio',
+      totalAudioEnergy: 0.36,
+      totalSamplesDuration: 36,
+    },
+  ];
+
+  it('reports the last live sample when the connection is already closed at the end', async () => {
+    vi.useFakeTimers();
+    try {
+      await initSwPhone();
+      transport.setLink('registered');
+      await swPhone.callNumber('(312) 555-0123');
+      const call = transport.current;
+      call.pc = statsPc(LIVE, 'connected');
+      call.emit({ type: 'accepted' });
+      await vi.advanceTimersByTimeAsync(4500); // one sample while the call is up
+
+      // What JsSIP does: the connection is closed before the end is reported.
+      call.pc = statsPc([{ id: 't1', type: 'transport', dtlsState: 'closed' }], 'closed');
+      call.emit({ type: 'ended', cause: 'Terminated' });
+      await vi.advanceTimersByTimeAsync(10);
+
+      const media = api.report.mock.calls.find((c) => c[0].event === 'media_stats')?.[0].media;
+      expect(media).toMatchObject({
+        codec: 'opus',
+        packetsReceived: 1800,
+        packetsSent: 1810,
+        audioInLevel: 0.1581, // sqrt(0.9 / 36): the callee was heard
+        audioOutLevel: 0.1, // sqrt(0.36 / 36): the microphone carried sound
+        audioInSeconds: 36,
+        audioOutSeconds: 36,
+      });
+      // Sampling stops with the call.
+      api.report.mockClear();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(api.report).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends no media report rather than an empty one when nothing was ever sampled', async () => {
+    vi.useFakeTimers();
+    try {
+      await initSwPhone();
+      transport.setLink('registered');
+      await swPhone.callNumber('(312) 555-0123');
+      transport.current.pc = statsPc([{ id: 't1', type: 'transport' }], 'closed');
+      transport.current.emit({ type: 'ended', cause: 'Terminated' });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(api.report.mock.calls.some((c) => c[0].event === 'media_stats')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

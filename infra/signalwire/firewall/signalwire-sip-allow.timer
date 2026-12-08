@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the SignalWire signalling allowlist every 15 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=15min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

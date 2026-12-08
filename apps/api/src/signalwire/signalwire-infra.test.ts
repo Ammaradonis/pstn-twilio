@@ -204,10 +204,38 @@ describe('the SignalWire host cannot be confused with the BulkVS host', () => {
 
   it('opens no carrier SIP port and no Event Socket port', () => {
     const nft = read(SW, 'firewall', 'nftables.conf').replace(/#.*$/gm, '');
-    expect(nft).not.toMatch(/dport (5060|5061|8021)\b/);
+    expect(nft).not.toMatch(/dport (5060|5061|5090|5092|8021)\b/);
     expect(nft).toContain('table inet signalwire');
     const tf = read(SW, 'terraform', 'main.tf').replace(/#.*$/gm, '');
-    expect(tf).not.toMatch(/port\s*=\s*"(5060|5061|8021)"/);
+    expect(tf).not.toMatch(/port\s*=\s*"(5060|5061|5090|5092|8021)"/);
+  });
+
+  it('admits only SignalWire addresses to the gateway TLS contact port (5093)', () => {
+    const vars = read(CONF, 'vars.xml');
+    const tlsPort = /carrier_tls_port=(\d+)"/.exec(vars)?.[1];
+    expect(tlsPort).toBe('5093');
+    const nft = read(SW, 'firewall', 'nftables.conf').replace(/#.*$/gm, '');
+    const rules = nft.split('\n').filter((line) => line.includes(`dport ${tlsPort}`));
+    expect(rules).toEqual([`    tcp dport ${tlsPort} ip saddr @signalwire_sip4 counter accept`]);
+    expect(nft).toMatch(/set signalwire_sip4 \{\s*type ipv4_addr\s*\}/);
+    // The refresher fills that set from SignalWire's documented names and nothing else.
+    const refresh = read(SW, 'firewall', 'refresh-signalwire-sip.sh');
+    expect(refresh).toContain('sip.signalwire.com relay.signalwire.com firewall.signalwire.com');
+    expect(refresh).toContain('flush set inet signalwire signalwire_sip4');
+    expect(refresh).toMatch(/\*\.signalwire\.com\) NAMES=/);
+    expect(read(SW, 'firewall', 'signalwire-sip-allow.timer')).toContain('OnUnitActiveSec=15min');
+    expect(read(SW, 'firewall', 'nftables.service.d', 'signalwire-sip.conf')).toContain(
+      'ExecReload=-/opt/pstn-signalwire/firewall/refresh-signalwire-sip.sh',
+    );
+    // Cloud layer: IPv4 only (the host set is IPv4); the host decides who.
+    const tf = read(SW, 'terraform', 'main.tf');
+    expect(tf).toMatch(
+      new RegExp(`port\\s*=\\s*"${tlsPort}"\\s*\\n\\s*source_ips\\s*=\\s*\\["0\\.0\\.0\\.0/0"\\]`),
+    );
+    // The gateway advertises that port under our certificate's name, once.
+    const gw = read(CONF, 'gateways', 'sw_gateway.xml.example');
+    expect(gw).toContain('<param name="contact-host" value="$${signalwire_domain}"/>');
+    expect(gw).not.toContain('name="contact-params"');
   });
 
   it('host scripts read only SIGNALWIRE_* variables and never name a BulkVS gateway', () => {

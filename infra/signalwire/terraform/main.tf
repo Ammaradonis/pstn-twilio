@@ -47,6 +47,16 @@ resource "hcloud_firewall" "media" {
     source_ips  = ["0.0.0.0/0", "::/0"]
   }
   rule {
+    # SignalWire's in-dialog requests (BYE, re-INVITE) to the gateway's TLS Contact. SignalWire
+    # publishes no static IP list, so this layer admits IPv4 and the host's nftables set
+    # signalwire_sip4 (refreshed from DNS every 15 min) admits only SignalWire's addresses.
+    description = "SignalWire SIP over TLS to the gateway contact (host nftables limits sources)"
+    direction   = "in"
+    protocol    = "tcp"
+    port        = "5093"
+    source_ips  = ["0.0.0.0/0"]
+  }
+  rule {
     description = "RTP"
     direction   = "in"
     protocol    = "udp"
@@ -93,7 +103,7 @@ resource "hcloud_firewall" "media" {
     protocol   = "icmp"
     source_ips = ["0.0.0.0/0", "::/0"]
   }
-  # Deliberately absent: 5060, 5061 (no inbound carrier), 8021 (Event Socket).
+  # Deliberately absent: 5060, 5061, 5090, 5092 (plain SIP), 8021 (Event Socket).
 }
 
 resource "hcloud_server" "media" {
@@ -115,4 +125,11 @@ resource "hcloud_server" "media" {
 
   delete_protection  = true
   rebuild_protection = true
+
+  # cloud-init runs only at creation. A later byte change to cloud-init.yaml (even line
+  # endings: a CRLF checkout did exactly that on 2026-12-08) must never plan a replacement
+  # of the running media server; rebuilding it is a deliberate `-replace`, not a side effect.
+  lifecycle {
+    ignore_changes = [user_data]
+  }
 }

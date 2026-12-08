@@ -1,8 +1,8 @@
 import type { SignalwireMediaSummary } from '@pstn-twilio/shared';
 
 /**
- * A compact, privacy-preserving getStats() summary: states, candidate TYPES, codec and
- * counters. No SDP, no IP addresses, no ports.
+ * A compact, privacy-preserving getStats() summary: states, candidate TYPES, codec,
+ * counters and audio LEVELS per direction. No SDP, no IP addresses, no ports, no audio.
  */
 export async function summarizeSignalwireMedia(
   pc: RTCPeerConnection | null | undefined,
@@ -20,6 +20,7 @@ export async function summarizeSignalwireMedia(
   let inbound: Record<string, unknown> | undefined;
   let outbound: Record<string, unknown> | undefined;
   let transport: Record<string, unknown> | undefined;
+  let source: Record<string, unknown> | undefined;
   for (const report of byId.values()) {
     if (report.type === 'transport') transport = report;
     if (
@@ -30,6 +31,7 @@ export async function summarizeSignalwireMedia(
       pair = report;
     if (report.type === 'inbound-rtp' && report.kind === 'audio') inbound = report;
     if (report.type === 'outbound-rtp' && report.kind === 'audio') outbound = report;
+    if (report.type === 'media-source' && report.kind === 'audio') source = report;
   }
   if (!pair && transport?.selectedCandidatePairId)
     pair = byId.get(String(transport.selectedCandidatePairId));
@@ -41,6 +43,19 @@ export async function summarizeSignalwireMedia(
       : undefined;
   const num = (value: unknown) =>
     typeof value === 'number' && Number.isFinite(value) ? value : null;
+  // RMS over the call: sqrt(totalAudioEnergy / totalSamplesDuration) (WebRTC stats spec).
+  const rms = (report: Record<string, unknown> | undefined) => {
+    const energy = num(report?.totalAudioEnergy);
+    const seconds = num(report?.totalSamplesDuration);
+    if (energy === null || seconds === null || seconds <= 0) return null;
+    return round(Math.sqrt(Math.max(0, energy) / seconds), 4);
+  };
+  const seconds = (report: Record<string, unknown> | undefined) => {
+    const value = num(report?.totalSamplesDuration);
+    return value === null ? null : round(value, 1);
+  };
+  const received = num(inbound?.totalSamplesReceived);
+  const concealed = num(inbound?.concealedSamples);
   return {
     iceState: pc.iceConnectionState ?? null,
     dtlsState: (transport?.dtlsState as string | undefined) ?? null,
@@ -55,5 +70,26 @@ export async function summarizeSignalwireMedia(
       num(pair?.currentRoundTripTime) !== null
         ? Math.round((pair!.currentRoundTripTime as number) * 1000)
         : null,
+    audioInLevel: rms(inbound),
+    audioInSeconds: seconds(inbound),
+    audioOutLevel: rms(source),
+    audioOutSeconds: seconds(source),
+    concealedPercent:
+      received !== null && received > 0 && concealed !== null
+        ? round((concealed / received) * 100, 1)
+        : null,
   };
+}
+
+/**
+ * True when the summary carries real RTP counters. A connection that has already been closed
+ * (JsSIP closes it before it reports the end of a call) answers getStats() without them.
+ */
+export function hasSignalwireRtp(summary: SignalwireMediaSummary | null): boolean {
+  return Boolean(summary && (summary.packetsSent !== null || summary.packetsReceived !== null));
+}
+
+function round(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
 }

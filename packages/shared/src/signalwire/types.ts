@@ -378,6 +378,17 @@ export interface SignalwireMediaSummary {
   packetsLost: number | null;
   jitterMs: number | null;
   roundTripMs: number | null;
+  /**
+   * Audio PRESENCE per direction, never content: the RMS level (0–1) over the whole call
+   * and how many seconds of audio flowed. Speech is roughly 0.01–0.3; a dead microphone or
+   * a silent line stays near 0. Optional: older clients do not send them.
+   */
+  audioInLevel?: number | null;
+  audioInSeconds?: number | null;
+  audioOutLevel?: number | null;
+  audioOutSeconds?: number | null;
+  /** Share of received audio the browser had to conceal (loss/late packets), percent. */
+  concealedPercent?: number | null;
 }
 
 /** Realtime event names on the `/signalwire` Socket.IO namespace. */

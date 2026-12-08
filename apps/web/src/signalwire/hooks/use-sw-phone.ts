@@ -15,7 +15,7 @@ import {
   signalwireDeviceName,
   resetSignalwireDeviceId,
 } from '../lib/sw-device-id';
-import { summarizeSignalwireMedia } from '../lib/sw-media-stats';
+import { hasSignalwireRtp, summarizeSignalwireMedia } from '../lib/sw-media-stats';
 import { startSignalwireRingback, stopSignalwireRingback } from '../lib/sw-ringback';
 import { createSwTransport, type SwCall, type SwLinkState, type SwTransport } from '../lib/sw-sip';
 
@@ -117,6 +117,30 @@ let starting: Promise<void> | null = null;
 let generation = 0;
 let remoteAudio: HTMLAudioElement | null = null;
 let pendingCredentialRefresh = false;
+/**
+ * Media statistics are sampled WHILE the call is up: JsSIP closes the RTCPeerConnection
+ * before it reports the end of a call, and a closed connection has no RTP statistics left
+ * (every call before 2026-12-08 21:00 UTC reported an all-null summary). The last sample
+ * with real counters is what the end-of-call report carries.
+ */
+const MEDIA_SAMPLE_MS = 4000;
+let mediaTimer: ReturnType<typeof setInterval> | null = null;
+let lastMedia: SignalwireMediaSummary | null = null;
+
+function startMediaSampling(call: SwCall): void {
+  stopMediaSampling();
+  lastMedia = null;
+  mediaTimer = setInterval(() => {
+    void summarizeSignalwireMedia(call.peerConnection()).then((media) => {
+      if (activeCall === call && media && hasSignalwireRtp(media)) lastMedia = media;
+    });
+  }, MEDIA_SAMPLE_MS);
+}
+
+function stopMediaSampling(): void {
+  if (mediaTimer) clearInterval(mediaTimer);
+  mediaTimer = null;
+}
 
 function note(message: string): void {
   const line = `${new Date().toLocaleTimeString()} ${message}`;
@@ -324,9 +348,14 @@ function endCall(state: 'ended' | 'failed', notice: string | null): void {
   setCall({ state, notice, held: false, muted: false });
   const audio = remoteAudio;
   if (audio) audio.srcObject = null;
-  void summarizeSignalwireMedia(pc).then((media) =>
-    media ? report('media_stats', { media }) : undefined,
-  );
+  stopMediaSampling();
+  const sampled = lastMedia;
+  lastMedia = null;
+  // One last try in case the connection is still open; otherwise the last live sample.
+  void summarizeSignalwireMedia(pc).then((final) => {
+    const media = final && hasSignalwireRtp(final) ? final : sampled;
+    return media ? report('media_stats', { media }) : undefined;
+  });
   if (pendingCredentialRefresh) {
     pendingCredentialRefresh = false;
     void startSip().catch((error) =>
@@ -352,6 +381,7 @@ function endCall(state: 'ended' | 'failed', notice: string | null): void {
 }
 
 function wire(call: SwCall): void {
+  startMediaSampling(call);
   call.on((event) => {
     switch (event.type) {
       case 'remote-stream': {
@@ -536,6 +566,8 @@ export function isSwCallLive(state: SwCallState): boolean {
 
 /** Test helper: back to a clean slate. */
 export function resetSwPhoneForTests(): void {
+  stopMediaSampling();
+  lastMedia = null;
   generation += 1;
   transport?.stop();
   transport = null;

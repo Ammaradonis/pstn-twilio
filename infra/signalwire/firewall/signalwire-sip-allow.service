@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the SignalWire signalling allowlist (nftables set signalwire_sip4)
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pstn-signalwire/firewall/refresh-signalwire-sip.sh
