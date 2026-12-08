@@ -1,0 +1,49 @@
+<!--
+  Browser-facing profile: SIP over WSS for the /signalwire portal.
+
+  Rules carried over from the BulkVS host (each failure was silent there):
+    1. One <profile> per file.
+    2. Never name an ACL that acl.conf.xml does not define.
+    3. No `rtp-secure-media` here: browsers negotiate DTLS-SRTP from a=fingerprint.
+    4. `apply-candidate-acl` takes ONE list name per param.
+    5. media timeouts are channel variables (milliseconds), set per call by the API.
+
+  The context MUST be `signalwire_users`: the API's dialplan binding answers only for that
+  context (SIGNALWIRE_CONTEXT in apps/api/src/signalwire/signalwire-fs-xml.ts), and the
+  static file dialplan/signalwire_users.xml refuses everything in it.
+-->
+<profile name="signalwire_browser">
+  <settings>
+    <param name="auth-calls" value="true"/>
+    <param name="auth-subscriptions" value="true"/>
+    <param name="debug" value="0"/>
+
+    <param name="dialplan" value="XML"/>
+    <param name="context" value="signalwire_users"/>
+    <param name="codec-prefs" value="$${browser_codec_prefs}"/>
+
+    <param name="rtp-ip" value="$${local_ip_v4}"/>
+    <param name="sip-ip" value="$${local_ip_v4}"/>
+    <param name="ext-rtp-ip" value="$${public_ip}"/>
+    <param name="ext-sip-ip" value="$${public_ip}"/>
+    <param name="sip-port" value="$${browser_sip_port}"/>
+
+    <!-- WSS only; no plaintext ws-binding. wss.pem (cert + key) lives in tls_dir. -->
+    <param name="wss-binding" value=":7443"/>
+    <param name="tls-cert-dir" value="$${tls_dir}"/>
+    <param name="tls-version" value="$${sip_tls_version}"/>
+    <param name="tls-verify-policy" value="none"/>
+
+    <param name="apply-candidate-acl" value="wan.auto"/>
+
+    <param name="force-register-domain" value="$${signalwire_domain}"/>
+    <param name="force-register-db-domain" value="$${signalwire_domain}"/>
+    <param name="challenge-realm" value="auto_from"/>
+
+    <param name="inbound-late-negotiation" value="true"/>
+    <!-- The portal sends Session-Expires 120; 90 is accepted too, so an older client is
+         not refused with 422. -->
+    <param name="minimum-session-expires" value="90"/>
+    <param name="nonce-ttl" value="60"/>
+  </settings>
+</profile>

@@ -1,0 +1,34 @@
+<include>
+  <!--
+    TEMPLATE. Copy to sw_<label>.xml on the host; never commit the copy.
+
+    __SW_SIP_USERNAME__ / __SW_SIP_PASSWORD__ : the SignalWire SIP endpoint credential
+    __SW_SIP_DOMAIN__                         : <space>.sip.signalwire.com
+
+    Transport is TLS. The bridge string the API returns also demands SRTP
+    (rtp_secure_media_outbound=mandatory), so a call that cannot be encrypted fails
+    instead of falling back to clear RTP.
+
+    VERIFY BEFORE FIRST USE against SignalWire's current FreeSWITCH guide: the realm,
+    the register proxy and whether the endpoint requires `from-domain`. This template is
+    not proven against a live SignalWire space (gate G-CARRIER-1).
+  -->
+  <gateway name="sw_main">
+    <param name="username" value="__SW_SIP_USERNAME__"/>
+    <param name="password" value="__SW_SIP_PASSWORD__"/>
+    <param name="realm" value="__SW_SIP_DOMAIN__"/>
+    <param name="from-domain" value="__SW_SIP_DOMAIN__"/>
+    <param name="proxy" value="__SW_SIP_DOMAIN__"/>
+    <param name="register" value="true"/>
+    <param name="register-transport" value="tls"/>
+    <param name="contact-params" value="transport=tls"/>
+    <param name="expire-seconds" value="600"/>
+    <param name="retry-seconds" value="30"/>
+    <!-- OPTIONS keepalive: gives the heartbeat a real UP/DOWN, not a guess. -->
+    <param name="ping" value="30"/>
+    <!-- false: SignalWire requires the From user to be the endpoint username (a phone
+         number there is answered 407 on every attempt). The number callees see is the
+         endpoint's `send_as`, set on the SignalWire side to the verified caller ID. -->
+    <param name="caller-id-in-from" value="false"/>
+  </gateway>
+</include>

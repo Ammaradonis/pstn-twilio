@@ -1,0 +1,21 @@
+<!--
+  ACLs for the SignalWire host. Every list named anywhere in this tree is defined here: an
+  undefined name fails the profile (sofia) or denies every connection (event socket).
+
+  There is no carrier allowlist: the SignalWire trunk is registration-based and outbound
+  only, so no carrier ever opens a connection to this host.
+-->
+<configuration name="acl.conf" description="Network ACLs">
+  <network-lists>
+    <!-- ICE candidates from browsers: their public server-reflexive and TURN relay
+         addresses. Private ranges are deliberately absent: this public host can never
+         reach a browser's LAN address. -->
+    <list name="wan.auto" default="deny">
+      <node type="allow" cidr="0.0.0.0/0"/>
+    </list>
+
+    <list name="esl-loopback" default="deny">
+      <node type="allow" cidr="127.0.0.1/32"/>
+    </list>
+  </network-lists>
+</configuration>

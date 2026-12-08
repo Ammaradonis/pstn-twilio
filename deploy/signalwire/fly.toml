@@ -1,0 +1,52 @@
+# Fly.io configuration for the SignalWire API — a SEPARATE Fly app.
+#
+# NOT DEPLOYED. Creating this app is a billable action that needs explicit approval
+# (docs/signalwire/06-APPROVALS.md). When approved, from the repository root:
+#   fly apps create pstn-signalwire-api --org goftheweek   (done 2026-12-08, separate Fly account;
+#   use FLY_API_TOKEN=<env.txt FLY_SIGNALWIRE_API_TOKEN> for everything below)
+#   fly secrets set --app pstn-signalwire-api --stage  DATABASE_URL=… REDIS_URL=… JWT_SECRET=… \
+#       SIGNALWIRE_FS_SHARED_SECRET=… SIGNALWIRE_TURN_SECRET=… (see .env.example)
+#   fly deploy --config deploy/signalwire/fly.toml --dockerfile deploy/signalwire/api.Dockerfile --remote-only
+#
+# It never touches the `pstn-twilio-api` app: different app name, different image,
+# different secrets, no release_command, so deploying or rolling it back cannot
+# migrate, restart or reconfigure the Twilio API.
+
+app = "pstn-signalwire-api"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = "10s"
+
+[build]
+  dockerfile = "api.Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3100"
+  # A-9 approved and applied 2026-12-08. Set back to "false" (and deploy) to make the platform inert.
+  SIGNALWIRE_PLATFORM_ENABLED = "true"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory_mb = 512
+
+[http_service]
+  internal_port = 3100
+  force_https = true
+  # The call server asks this API on every REGISTER and INVITE; a stopped machine
+  # would turn into refused registrations, so it stays running.
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/signalwire/health"
+
+[deploy]
+  strategy = "rolling"

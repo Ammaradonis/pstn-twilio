@@ -1,0 +1,39 @@
+<!--
+  Directory and dialplan served by the SignalWire API (never the Twilio API, never the
+  BulkVS softphone routes).
+
+  Paths must match SignalwireSwitchController (`@Controller('signalwire/fs')`) under the
+  global prefix `api`:
+      POST /api/signalwire/fs/directory
+      POST /api/signalwire/fs/dialplan
+
+  Authentication: HTTP Basic `signalwire-fs:<SIGNALWIRE_FS_SHARED_SECRET>`, compared
+  timing-safely by SignalwireSwitchGuard (which also checks the source IP when
+  SIGNALWIRE_FS_ALLOWED_IPS is set).
+
+  Fail closed: an unreachable API refuses every REGISTER and every outbound call. The static
+  dialplan never bridges, so "API down" can only mean "no calls", never "calls without
+  authorization".
+-->
+<configuration name="xml_curl.conf" description="XML Curl">
+  <bindings>
+    <binding name="signalwire_directory">
+      <param name="gateway-url" value="$${signalwire_api_url}/api/signalwire/fs/directory"/>
+      <param name="bindings" value="directory"/>
+      <param name="method" value="POST"/>
+      <param name="enable-cacert-check" value="true"/>
+      <param name="disable-100-continue" value="true"/>
+      <param name="timeout" value="5"/>
+      <param name="gateway-credentials" value="signalwire-fs:$${fs_shared_secret}"/>
+    </binding>
+    <binding name="signalwire_dialplan">
+      <param name="gateway-url" value="$${signalwire_api_url}/api/signalwire/fs/dialplan"/>
+      <param name="bindings" value="dialplan"/>
+      <param name="method" value="POST"/>
+      <param name="enable-cacert-check" value="true"/>
+      <param name="disable-100-continue" value="true"/>
+      <param name="timeout" value="5"/>
+      <param name="gateway-credentials" value="signalwire-fs:$${fs_shared_secret}"/>
+    </binding>
+  </bindings>
+</configuration>

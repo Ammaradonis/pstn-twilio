@@ -1,0 +1,30 @@
+#cloud-config
+# First boot of the SignalWire media host. Installs packages and hardens SSH only. It
+# writes NO secret and starts NO telephony service: those are runbook steps an operator
+# performs after reviewing the host (docs/signalwire/07-RUNBOOK.md).
+package_update: true
+package_upgrade: true
+packages:
+  - nftables
+  - docker.io
+  - docker-compose
+  - certbot
+  - unattended-upgrades
+  - chrony
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-signalwire.conf
+    permissions: '0644'
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+  - path: /etc/sysctl.d/60-signalwire-media.conf
+    permissions: '0644'
+    content: |
+      net.core.rmem_max=26214400
+      net.core.wmem_max=26214400
+runcmd:
+  - [systemctl, reload, ssh]
+  - [sysctl, --system]
+  - [mkdir, -p, /opt/pstn-signalwire/tls/freeswitch, /opt/pstn-signalwire/tls/coturn]
+  - [systemctl, enable, --now, docker, chrony]

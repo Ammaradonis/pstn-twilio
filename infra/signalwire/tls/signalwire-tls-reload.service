@@ -1,0 +1,6 @@
+[Unit]
+Description=Load a renewed SignalWire WSS certificate when no call is up
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pstn-signalwire/tls/reload-when-idle.sh

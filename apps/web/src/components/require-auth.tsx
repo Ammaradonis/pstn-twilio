@@ -56,6 +56,11 @@ export function RequireAuth() {
   const inSoftphone =
     location.pathname === '/softphone' || location.pathname.startsWith('/softphone/');
   if (inSoftphone) return <Outlet />;
+  // The SignalWire portal is a FOURTH area with the same rule: never redirected by
+  // `experience`; the SignalWire API decides who may use it.
+  const inSignalwire =
+    location.pathname === '/signalwire' || location.pathname.startsWith('/signalwire/');
+  if (inSignalwire) return <Outlet />;
   if (user?.experience === 'voice' && !inVoiceApp) {
     return <Navigate to="/voice" replace />;
   }

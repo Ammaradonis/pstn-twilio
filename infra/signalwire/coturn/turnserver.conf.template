@@ -1,0 +1,51 @@
+# coturn for the SignalWire portal only. Rendered by render.sh; never committed rendered.
+# Separate realm, secret, ports and relay range from the BulkVS host's coturn.
+#
+# Credentials are time-limited REST credentials (use-auth-secret): the API mints
+# `<expiry>:sw-<tag>` / HMAC-SHA1(secret) per user (signalwireTurnCredential). The shared
+# secret must equal the API's SIGNALWIRE_TURN_SECRET.
+
+listening-port=3478
+tls-listening-port=5349
+listening-ip=0.0.0.0
+external-ip=__PUBLIC_IP__
+
+# A different relay window from the BulkVS host (49160-49200).
+min-port=49300
+max-port=49400
+
+use-auth-secret
+static-auth-secret=__TURN_SECRET__
+realm=__TURN_REALM__
+
+fingerprint
+no-multicast-peers
+no-cli
+no-tcp-relay
+user-quota=6
+total-quota=200
+stale-nonce=600
+max-bps=2000000
+
+# A relay must never reach this host's own private or loopback services.
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+cert=/etc/coturn/tls/fullchain.pem
+pkey=/etc/coturn/tls/privkey.pem
+no-tlsv1
+no-tlsv1_1
+cipher-list="ECDHE+AESGCM:ECDHE+CHACHA20:!aNULL:!MD5:!DSS"
+
+simple-log
+# The container has no writable /var/log; log to stdout (docker logs).
+log-file=stdout
+new-log-timestamp

@@ -28,3 +28,9 @@ email-hunt.txt
 cookies.txt
 *.cookies.txt
 *cookies.txt
+# Terraform state/plans (infra/signalwire/terraform)
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfplan
+**/.terraform
+**/terraform.tfvars

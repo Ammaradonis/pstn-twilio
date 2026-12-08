@@ -1,0 +1,3 @@
+# Real gateway files carry a SignalWire SIP password. Only the example is tracked.
+*.xml
+!*.xml.example

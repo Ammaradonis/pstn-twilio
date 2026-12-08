@@ -1,0 +1,82 @@
+# SignalWire host stack. Runs ONLY on the dedicated SignalWire server, never on the BulkVS
+# host (2.31.210.157), and shares no volume, network, container name or config path with it.
+#
+# NOT DEPLOYED. Requires: an approved server, DNS for sip-signalwire / turn-signalwire, a TLS
+# certificate, and /opt/pstn-signalwire/signalwire.env (0600, root) with the SIGNALWIRE_*
+# values listed in .env.example. See docs/signalwire/07-RUNBOOK.md.
+#
+#   cd /opt/pstn-signalwire/compose && docker compose --env-file ../signalwire.env up -d
+
+name: pstn-signalwire
+
+services:
+  signalwire-freeswitch:
+    build:
+      context: ../freeswitch
+    image: pstn-signalwire/freeswitch:1.11.4
+    container_name: signalwire-freeswitch
+    restart: unless-stopped
+    # SIP and SDP carry addresses in the payload; host networking avoids NAT games.
+    network_mode: host
+    environment:
+      SIGNALWIRE_FS_PUBLIC_IP: ${SIGNALWIRE_FS_PUBLIC_IP:?set SIGNALWIRE_FS_PUBLIC_IP}
+      SIGNALWIRE_FS_ESL_PASSWORD: ${SIGNALWIRE_FS_ESL_PASSWORD:?set SIGNALWIRE_FS_ESL_PASSWORD}
+      SIGNALWIRE_FS_SHARED_SECRET: ${SIGNALWIRE_FS_SHARED_SECRET:?set SIGNALWIRE_FS_SHARED_SECRET}
+      SIGNALWIRE_API_URL: ${SIGNALWIRE_API_URL:?set SIGNALWIRE_API_URL}
+      SIGNALWIRE_SIP_DOMAIN: ${SIGNALWIRE_SIP_DOMAIN:?set SIGNALWIRE_SIP_DOMAIN}
+    volumes:
+      # The entrypoint writes vars_generated.xml here; everything else is read-only by review.
+      - ../freeswitch/conf:/etc/freeswitch
+      - /opt/pstn-signalwire/tls/freeswitch:/etc/freeswitch/tls
+      - signalwire-fs-db:/var/lib/freeswitch/db
+      - signalwire-fs-log:/var/lib/freeswitch/log
+      - signalwire-cdr-undelivered:/var/lib/freeswitch/cdr-undelivered
+    healthcheck:
+      test: ['CMD', '/usr/local/bin/signalwire-fs-healthcheck']
+      interval: 30s
+      timeout: 6s
+      start_period: 90s
+      retries: 3
+    cap_add: [SYS_NICE, IPC_LOCK]
+    ulimits:
+      nofile: { soft: 65535, hard: 65535 }
+      rtprio: { soft: 95, hard: 95 }
+      memlock: { soft: -1, hard: -1 }
+
+  signalwire-coturn:
+    image: coturn/coturn:4.6.3-alpine
+    container_name: signalwire-coturn
+    restart: unless-stopped
+    network_mode: host
+    command: ['-c', '/etc/coturn/turnserver.conf']
+    volumes:
+      # Rendered from ../coturn/turnserver.conf.template by ../coturn/render.sh (0640).
+      - /opt/pstn-signalwire/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+      - /opt/pstn-signalwire/tls/coturn:/etc/coturn/tls:ro
+
+  signalwire-agent:
+    image: python:3.12-alpine
+    container_name: signalwire-agent
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      signalwire-freeswitch:
+        condition: service_healthy
+    user: '10001:10001'
+    command: ['python', '-I', '/agent/signalwire_agent.py']
+    environment:
+      SIGNALWIRE_API_URL: ${SIGNALWIRE_API_URL:?set SIGNALWIRE_API_URL}
+      SIGNALWIRE_FS_SHARED_SECRET: ${SIGNALWIRE_FS_SHARED_SECRET:?set SIGNALWIRE_FS_SHARED_SECRET}
+      SIGNALWIRE_FS_ESL_PASSWORD: ${SIGNALWIRE_FS_ESL_PASSWORD:?set SIGNALWIRE_FS_ESL_PASSWORD}
+      SIGNALWIRE_SIP_DOMAIN: ${SIGNALWIRE_SIP_DOMAIN:?set SIGNALWIRE_SIP_DOMAIN}
+      SIGNALWIRE_WSS_CERT: /tls/wss.pem
+      SIGNALWIRE_CDR_ERR_DIR: /cdr-undelivered
+    volumes:
+      - ../agent:/agent:ro
+      - /opt/pstn-signalwire/tls/freeswitch:/tls:ro
+      - signalwire-cdr-undelivered:/cdr-undelivered
+
+volumes:
+  signalwire-fs-db:
+  signalwire-fs-log:
+  signalwire-cdr-undelivered:

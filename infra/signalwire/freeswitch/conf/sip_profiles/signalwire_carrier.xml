@@ -1,0 +1,41 @@
+<!--
+  Carrier-facing profile: outbound TLS registration trunk(s) to the SignalWire space.
+
+  * auth-calls=true and the context refuses everything: no inbound PSTN path exists on
+    this platform yet (no SignalWire number has been approved). An INVITE that arrives over
+    the registered connection is answered 480 by dialplan/signalwire_carrier.xml.
+  * No inbound ACL is needed because no port of this profile is open in the firewall; all
+    signalling rides connections this host opened.
+  * Gateways are host-only files in ../gateways/ (one per caller ID; see its README).
+-->
+<profile name="signalwire_carrier">
+  <settings>
+    <param name="auth-calls" value="true"/>
+    <param name="debug" value="0"/>
+
+    <param name="dialplan" value="XML"/>
+    <param name="context" value="signalwire_carrier"/>
+    <param name="codec-prefs" value="$${carrier_codec_prefs}"/>
+
+    <param name="rtp-ip" value="$${local_ip_v4}"/>
+    <param name="sip-ip" value="$${local_ip_v4}"/>
+    <param name="ext-rtp-ip" value="$${public_ip}"/>
+    <param name="ext-sip-ip" value="$${public_ip}"/>
+    <param name="sip-port" value="$${carrier_sip_port}"/>
+
+    <!-- TLS client toward SignalWire, with the server certificate verified against the
+         CA bundle in tls_dir/cafile.pem (copied from the OS bundle by the entrypoint). -->
+    <param name="tls" value="true"/>
+    <param name="tls-sip-port" value="$${carrier_tls_port}"/>
+    <param name="tls-cert-dir" value="$${tls_dir}"/>
+    <param name="tls-version" value="$${sip_tls_version}"/>
+    <param name="tls-verify-policy" value="out"/>
+    <param name="tls-verify-date" value="true"/>
+    <param name="tls-verify-depth" value="3"/>
+
+    <param name="manage-presence" value="false"/>
+  </settings>
+  <gateways>
+    <X-PRE-PROCESS cmd="include" data="../gateways/*.xml"/>
+  </gateways>
+</profile>

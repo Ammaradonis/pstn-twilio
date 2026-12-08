@@ -1,0 +1,52 @@
+<include>
+  <!--
+    Static variables for the SignalWire FreeSWITCH.
+
+    NEVER define a name that vars_generated.xml supplies (it is included first, so a
+    definition here would silently replace it):
+      public_ip, esl_password, fs_shared_secret, signalwire_api_url, signalwire_domain
+  -->
+
+  <X-PRE-PROCESS cmd="set" data="local_ip_v4=auto"/>
+
+  <!-- ============================= SIP ============================= -->
+  <!-- Browsers arrive ONLY over WSS on 7443. The browser profile's plain SIP port exists
+       because sofia requires one; it is never opened in the firewall. -->
+  <X-PRE-PROCESS cmd="set" data="browser_sip_port=5090"/>
+  <!-- The carrier profile only ever CONNECTS OUT to SignalWire over TLS (registration
+       trunk). No carrier port is opened inbound; replies and any inbound INVITE ride the
+       connection this host opened. -->
+  <X-PRE-PROCESS cmd="set" data="carrier_sip_port=5092"/>
+  <X-PRE-PROCESS cmd="set" data="carrier_tls_port=5093"/>
+
+  <!-- ============================= TLS ============================= -->
+  <X-PRE-PROCESS cmd="set" data="tls_dir=/etc/freeswitch/tls"/>
+  <X-PRE-PROCESS cmd="set" data="sip_tls_version=tlsv1.2,tlsv1.3"/>
+
+  <!-- ============================= Codecs ============================= -->
+  <!-- G.711 end to end avoids a transcode; SignalWire accepts PCMU and PCMA. Opus stays
+       available on the browser leg for lossy links, at the cost of a transcode. -->
+  <X-PRE-PROCESS cmd="set" data="browser_codec_prefs=PCMU,PCMA,OPUS"/>
+  <X-PRE-PROCESS cmd="set" data="carrier_codec_prefs=PCMU,PCMA"/>
+
+  <!-- ============================= Identity ============================= -->
+  <X-PRE-PROCESS cmd="set" data="default_password=UNUSABLE-no-default-password"/>
+
+  <!-- ============================= Media ============================= -->
+  <!-- A different window from the BulkVS host (16384-16584), so a firewall rule copied
+       between the two hosts by mistake is visibly wrong. Kept identical to the
+       nftables rules, the compose file and switch.conf.xml. -->
+  <X-PRE-PROCESS cmd="set" data="rtp_start_port=20000"/>
+  <X-PRE-PROCESS cmd="set" data="rtp_end_port=20200"/>
+  <X-PRE-PROCESS cmd="set" data="hold_music=silence_stream://-1"/>
+
+  <!-- ============================= Filesystem ============================= -->
+  <X-PRE-PROCESS cmd="set" data="conf_dir=/etc/freeswitch"/>
+  <X-PRE-PROCESS cmd="set" data="sounds_dir=/usr/local/freeswitch/share/freeswitch/sounds"/>
+  <X-PRE-PROCESS cmd="set" data="recordings_dir=/var/lib/freeswitch/recordings"/>
+  <X-PRE-PROCESS cmd="set" data="storage_dir=/var/lib/freeswitch/storage"/>
+  <X-PRE-PROCESS cmd="set" data="logfile_dir=/var/lib/freeswitch/log"/>
+  <X-PRE-PROCESS cmd="set" data="db_dir=/var/lib/freeswitch/db"/>
+  <X-PRE-PROCESS cmd="set" data="temp_dir=/var/lib/freeswitch/temp"/>
+  <X-PRE-PROCESS cmd="set" data="json_cdr_err_dir=/var/lib/freeswitch/cdr-undelivered"/>
+</include>

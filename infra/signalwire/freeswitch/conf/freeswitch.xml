@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<!--
+  FreeSWITCH root configuration for the SIGNALWIRE host.
+
+  This is NOT the BulkVS tree (infra/freeswitch/). It lives on its own server, is mounted
+  from its own directory, and shares no file with that tree. Lessons from the BulkVS
+  deployment are carried over as comments, never as includes.
+
+  Structure rules (each one broke the BulkVS deployment once):
+    * `section` elements are DIRECT children of `document`.
+    * `vars_generated.xml` (written by scripts/entrypoint.sh) comes BEFORE `vars.xml`, and
+      `vars.xml` never defines a name the generated file supplies.
+    * The `directory` section must exist, or mod_xml_curl is never asked to authenticate a
+      REGISTER. It is empty on disk: every browser credential comes from the SignalWire API.
+-->
+<document type="freeswitch/xml">
+  <X-PRE-PROCESS cmd="include" data="vars_generated.xml"/>
+  <X-PRE-PROCESS cmd="include" data="vars.xml"/>
+
+  <section name="configuration" description="Various Configuration">
+    <X-PRE-PROCESS cmd="include" data="autoload_configs/*.xml"/>
+  </section>
+
+  <section name="dialplan" description="Regex/XML Dialplan">
+    <X-PRE-PROCESS cmd="include" data="dialplan/*.xml"/>
+  </section>
+
+  <section name="directory" description="User Directory">
+    <X-PRE-PROCESS cmd="include" data="directory/*.xml"/>
+  </section>
+</document>

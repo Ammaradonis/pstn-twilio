@@ -1,0 +1,13 @@
+<!--
+  Sofia. The profiles are read only because this file includes them, inside <profiles>.
+  Omitting the wrapper starts mod_sofia with zero profiles and no error.
+-->
+<configuration name="sofia.conf" description="sofia Endpoint">
+  <global_settings>
+    <param name="log-level" value="0"/>
+    <param name="debug-presence" value="0"/>
+  </global_settings>
+  <profiles>
+    <X-PRE-PROCESS cmd="include" data="../sip_profiles/*.xml"/>
+  </profiles>
+</configuration>

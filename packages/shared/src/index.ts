@@ -12,3 +12,6 @@ export * from './softphone/index';
 // verdict inline and the server enforces it. One implementation means they cannot
 // disagree — a second copy in the web app would be a drift bug waiting to happen.
 export * from './softphone/dial-policy';
+// The independent SignalWire platform (/signalwire/*). Additive: every symbol is
+// `Signalwire`-prefixed and nothing in the Twilio or BulkVS modules imports it.
+export * from './signalwire/index';

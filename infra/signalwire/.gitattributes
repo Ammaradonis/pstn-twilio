@@ -1,0 +1,4 @@
+# Everything here runs on Linux (shell, nft, coturn, FreeSWITCH, Python). Always LF, even
+# in a Windows checkout with core.autocrlf, or scripts fail with "/bin/sh^M: not found".
+* text=auto eol=lf
+*.png binary

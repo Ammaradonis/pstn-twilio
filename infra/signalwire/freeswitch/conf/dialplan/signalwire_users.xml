@@ -1,0 +1,37 @@
+<!--
+  Static dialplan for the SignalWire host. It NEVER bridges.
+
+  The only route to SignalWire is the extension the API returns through the mod_xml_curl
+  dialplan binding, after it has authenticated the device (digest username), matched and
+  consumed a fresh call intent (X-SW-Intent) for that device and that exact number,
+  re-checked the destination policy and the do-not-call list, and chosen the caller ID's
+  gateway itself. Whatever reaches this file was refused by the API or the API was
+  unreachable, so it is refused here.
+
+  Order matters: emergency and premium refusals match before the generic refusal, so the
+  log says WHY. There is no `^(\d+)$` bridge pattern anywhere in this tree.
+-->
+<include>
+  <context name="signalwire_users">
+    <extension name="signalwire_emergency_refusal" continue="false">
+      <condition field="destination_number" expression="^(\+?1)?(911|933|922|988|112|999|000|110|111|122|133|144)$">
+        <action application="log" data="WARNING SignalWire: emergency number ${destination_number} refused; this platform cannot place emergency calls"/>
+        <action application="respond" data="403 SignalWire Destination Refused"/>
+      </condition>
+    </extension>
+
+    <extension name="signalwire_premium_refusal" continue="false">
+      <condition field="destination_number" expression="^(\+?1)?(900|976)\d{7}$">
+        <action application="log" data="WARNING SignalWire: premium number ${destination_number} refused"/>
+        <action application="respond" data="403 SignalWire Destination Refused"/>
+      </condition>
+    </extension>
+
+    <extension name="signalwire_not_authorized" continue="false">
+      <condition field="destination_number" expression="^(.*)$">
+        <action application="log" data="WARNING SignalWire: call to ${destination_number} from ${sip_auth_username} was not authorized by the API; refused"/>
+        <action application="respond" data="403 SignalWire Call Not Authorized"/>
+      </condition>
+    </extension>
+  </context>
+</include>

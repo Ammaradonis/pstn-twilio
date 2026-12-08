@@ -29,6 +29,11 @@ const VoiceApp = lazy(() => import('./voice/voice-app').then((m) => ({ default: 
 const SoftphoneApp = lazy(() =>
   import('./softphone/softphone-app').then((m) => ({ default: m.SoftphoneApp })),
 );
+// The independent SignalWire portal: a third area with its own API, call server and
+// SIP runtime. Code-split so no other page downloads it.
+const SignalwireApp = lazy(() =>
+  import('./signalwire/signalwire-app').then((m) => ({ default: m.SignalwireApp })),
+);
 
 export function App() {
   return (
@@ -51,6 +56,16 @@ export function App() {
           element={
             <Suspense fallback={<div className="min-h-screen bg-white" />}>
               <SoftphoneApp />
+            </Suspense>
+          }
+        />
+        {/* Its own area too. Access is decided by the SignalWire API (OWNER, or a
+            signalwire_access grant); the router only decides where to render. */}
+        <Route
+          path="/signalwire/*"
+          element={
+            <Suspense fallback={<div className="min-h-screen bg-white" />}>
+              <SignalwireApp />
             </Suspense>
           }
         />

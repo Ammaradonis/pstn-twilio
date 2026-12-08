@@ -1,0 +1,7 @@
+# Terraform local state holds server details; never commit it (public repository).
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+terraform.tfvars

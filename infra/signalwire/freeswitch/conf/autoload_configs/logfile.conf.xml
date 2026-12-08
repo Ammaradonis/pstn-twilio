@@ -1,0 +1,21 @@
+<!--
+  File log. INFO, rotated at 20 MB, 10 files. SIP traces are never enabled by default:
+  they carry digest challenges. Turn `sofia global siptrace on` only for a bounded
+  diagnosis and turn it off again (runbook §Diagnostics).
+-->
+<configuration name="logfile.conf" description="File Logging">
+  <settings>
+    <param name="rotate-on-hup" value="true"/>
+  </settings>
+  <profiles>
+    <profile name="default">
+      <settings>
+        <param name="rollover" value="20971520"/>
+        <param name="maximum-rotate" value="10"/>
+      </settings>
+      <mappings>
+        <map name="all" value="info,notice,warning,err,crit,alert"/>
+      </mappings>
+    </profile>
+  </profiles>
+</configuration>

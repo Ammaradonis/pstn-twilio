@@ -1,0 +1,33 @@
+<!--
+  CDR pipeline: every finished leg (A and B) is POSTed as a form field `cdr=<JSON>` to
+      POST /api/signalwire/fs/cdr
+  with the same Basic credential as xml_curl. The API deduplicates by leg UUID, so a
+  retried delivery is harmless.
+
+  `encode=true` url-encodes the record into `cdr=` (see the note on the param below).
+  `log-http-and-disk=false`: no copy is kept on disk for a delivered record.
+  Undelivered records land in `err-log-dir`; the host agent re-delivers them and removes
+  them once the API answers 200 (or moves them aside on 400), so the directory is bounded.
+-->
+<configuration name="json_cdr.conf" description="JSON CDR">
+  <settings>
+    <param name="url" value="$${signalwire_api_url}/api/signalwire/fs/cdr"/>
+    <param name="cred" value="signalwire-fs:$${fs_shared_secret}"/>
+    <param name="auth-scheme" value="basic"/>
+    <!-- true: POST `cdr=<url-encoded JSON>` as a form. With "false" FreeSWITCH 1.11 sends raw JSON
+         but curl labels it application/x-www-form-urlencoded, so the API's form parser
+         mangles it and answers 400 (seen live 2026-12-08). The API accepts both shapes;
+         the error file and the agent's re-delivery stay plain JSON. -->
+    <param name="encode" value="true"/>
+    <param name="log-b-leg" value="true"/>
+    <param name="prefix-a-leg" value="false"/>
+    <param name="retries" value="2"/>
+    <param name="delay" value="5"/>
+    <param name="timeout" value="10"/>
+    <param name="disable-100-continue" value="true"/>
+    <param name="enable-cacert-check" value="true"/>
+    <param name="enable-ssl-verifyhost" value="true"/>
+    <param name="log-http-and-disk" value="false"/>
+    <param name="err-log-dir" value="$${json_cdr_err_dir}"/>
+  </settings>
+</configuration>

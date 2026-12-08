@@ -88,7 +88,11 @@ export default [
   },
 
   {
-    files: ['apps/api/webpack.config.js', 'apps/web/*.config.js'],
+    files: [
+      'apps/api/webpack.config.js',
+      'apps/api/webpack.signalwire.config.js',
+      'apps/web/*.config.js',
+    ],
     languageOptions: {
       globals: globals.node,
     },

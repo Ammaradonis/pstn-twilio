@@ -1,0 +1,33 @@
+<!--
+  Module load list for the SignalWire host. Must match ../../modules.build.conf exactly;
+  the image build fails if the two lists differ.
+
+  Differences from the BulkVS host, and why:
+    + mod_json_cdr  every finished leg is POSTed to the SignalWire API as JSON (the CDR is
+                    the authority on a call's final status). Undelivered records go to an
+                    error directory that the host agent re-delivers and bounds.
+    - nothing else: the set is otherwise the known-good BulkVS module set, so a load failure
+                    here is not a new unknown.
+-->
+<configuration name="modules.conf" description="Modules">
+  <modules>
+    <load module="mod_console"/>
+    <load module="mod_logfile"/>
+    <load module="mod_commands"/>
+    <load module="mod_dptools"/>
+    <load module="mod_expr"/>
+    <load module="mod_dialplan_xml"/>
+    <load module="mod_db"/>
+    <load module="mod_spandsp"/>
+    <load module="mod_tone_stream"/>
+    <load module="mod_sndfile"/>
+    <load module="mod_native_file"/>
+    <load module="mod_local_stream"/>
+    <load module="mod_say_en"/>
+    <load module="mod_sofia"/>
+    <load module="mod_opus"/>
+    <load module="mod_xml_curl"/>
+    <load module="mod_json_cdr"/>
+    <load module="mod_event_socket"/>
+  </modules>
+</configuration>

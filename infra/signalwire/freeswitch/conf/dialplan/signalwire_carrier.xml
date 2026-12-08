@@ -1,0 +1,15 @@
+<!--
+  Inbound from SignalWire: not enabled. No SignalWire number is approved, so there is
+  nobody to ring and no voicemail to take. Everything is answered 480 and never routed.
+  Enabling inbound is a later, approval-gated phase with its own dialplan via the API.
+-->
+<include>
+  <context name="signalwire_carrier">
+    <extension name="signalwire_inbound_not_enabled" continue="false">
+      <condition field="destination_number" expression="^(.*)$">
+        <action application="log" data="NOTICE SignalWire: inbound call to ${destination_number} refused; inbound is not enabled"/>
+        <action application="respond" data="480 Inbound Not Enabled"/>
+      </condition>
+    </extension>
+  </context>
+</include>

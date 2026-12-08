@@ -1,0 +1,13 @@
+<configuration name="switch.conf" description="Core Configuration">
+  <settings>
+    <param name="core-db-dsn" value="sqlite:///var/lib/freeswitch/db/core.db"/>
+    <!-- Same window as vars.xml, the compose file and nftables. -->
+    <param name="rtp-start-port" value="$${rtp_start_port}"/>
+    <param name="rtp-end-port" value="$${rtp_end_port}"/>
+    <!-- Backstops only; per-user and account concurrency is enforced by the API. -->
+    <param name="max-sessions" value="200"/>
+    <param name="sessions-per-second" value="10"/>
+    <param name="min-idle-cpu" value="10"/>
+    <param name="loglevel" value="info"/>
+  </settings>
+</configuration>
