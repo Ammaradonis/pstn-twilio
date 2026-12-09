@@ -99,10 +99,13 @@ export class PstnFreeswitchHealthService {
     checks.push({
       name: 'Registered browser endpoints',
       state: (state.registrations ?? 0) > 0 ? 'ok' : 'gateway_unregistered',
+      // This number comes from the bridge's periodic report, so it lags a registration
+      // by up to a minute. The sentence says which timestamp it reflects rather than
+      // contradicting the "Registered" badge in the header.
       detail:
         (state.registrations ?? 0) > 0
-          ? `${state.registrations} device(s) currently registered on the switch.`
-          : 'No browser endpoint is registered, so an inbound call has nothing to ring.',
+          ? `${state.registrations} device(s) registered as of ${new Date(state.observedAt).toLocaleTimeString()}.`
+          : `No device was registered as of ${new Date(state.observedAt).toLocaleTimeString()}. A registration made after that moment appears in the header immediately and here within a minute.`,
     });
 
     try {

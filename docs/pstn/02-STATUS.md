@@ -33,20 +33,22 @@ Both are purchases. Nothing here buys numbers or adds funds.
 
 ## 2. What is live and verified in production
 
-| Check                   | Result                                                                                                                                         | Kind |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| FreeSWITCH profiles     | `external`, `voipms_carrier` (:5062), `telnyx_carrier` (:5064), `internal` all `RUNNING`                                                       | live |
-| `telnyx_gateway`        | `State REGED`, `Status UP`, `PingState 1/1/1` against `sip.telnyx.com`                                                                         | live |
-| `voipms_gateway`        | **`State REGED`, `Status UP`, `PingState 1/1/1`** against `amsterdam.voip.ms`, user `544413_alkheder`                                          | live |
-| `bulkvs` gateway        | `NOREG` (IP-authenticated trunk, its normal state) — **unchanged**                                                                             | live |
-| Dialplan contexts       | `voipms-carrier`, `telnyx-carrier`, `softphone-internal`, `softphone-carrier` all present                                                      | live |
-| `mod_xml_curl` bindings | `dialplan_pstn` then `dialplan`, both loaded                                                                                                   | live |
-| fs-agent                | container up, ESL authenticated, subscribed, 58 unit tests pass                                                                                | live |
-| Bridge status           | `version 1.11.4-release+git~...`, `gateways {bulkvs: NOREG, telnyx_gateway: REGED, voipms_gateway: REGED}`, `registrations 0`, `activeCalls 0` | live |
-| Telnyx SIP connection   | credential connection “Forward Only” active, SIP user `pstnfs01` set, **outbound voice profile assigned** (`connections_count` 1)              | live |
-| Telnyx API              | key authenticates, balance $10.00 USD, 0 numbers, 0 messaging profiles                                                                         | live |
-| VoIP.ms API             | **authenticating**: `getBalance` -> `success`, balance **0.000000**; `getDIDsInfo` -> **`no_did`** ("There are no DIDs")                       | live |
-| Database migration      | `20261209120000_pstn_voipms_telnyx` applied to the production schema                                                                           | live |
+| Check                             | Result                                                                                                                                                             | Kind |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- |
+| FreeSWITCH profiles               | `external`, `voipms_carrier` (:5062), `telnyx_carrier` (:5064), `internal` all `RUNNING`                                                                           | live |
+| `telnyx_gateway`                  | `State REGED`, `Status UP`, `PingState 1/1/1` against `sip.telnyx.com`                                                                                             | live |
+| `voipms_gateway`                  | **`State REGED`, `Status UP`, `PingState 1/1/1`** against `amsterdam.voip.ms`, user `544413_alkheder`                                                              | live |
+| `bulkvs` gateway                  | `NOREG` (IP-authenticated trunk, its normal state) — **unchanged**                                                                                                 | live |
+| Dialplan contexts                 | `voipms-carrier`, `telnyx-carrier`, `softphone-internal`, `softphone-carrier` all present                                                                          | live |
+| `mod_xml_curl` bindings           | `dialplan_pstn` then `dialplan`, both loaded                                                                                                                       | live |
+| fs-agent                          | container up, ESL authenticated, subscribed, 58 unit tests pass                                                                                                    | live |
+| Bridge status                     | `version 1.11.4-release+git~...`, `gateways {bulkvs: NOREG, telnyx_gateway: REGED, voipms_gateway: REGED}`, `registrations 0`, `activeCalls 0`                     | live |
+| Telnyx SIP connection             | credential connection “Forward Only” active, SIP user `pstnfs01` set, **outbound voice profile assigned** (`connections_count` 1)                                  | live |
+| Telnyx API                        | key authenticates, balance $10.00 USD, 0 numbers, 0 messaging profiles                                                                                             | live |
+| VoIP.ms API                       | **authenticating**: `getBalance` -> `success`, balance **0.000000**; `getDIDsInfo` -> **`no_did`** ("There are no DIDs")                                           | live |
+| Browser SIP registration (portal) | **`show registrations` on the switch: `sp_UZUJKUKV27RGSY3TSPEQ`, realm `softphone.internal`, contact over `transport=wss`** from a real Chromium running `/voipms` | live |
+| Portal UI (authenticated)         | `/voipms/diagnostics` rendered with the real checks; header showed **Registered**; 0 console errors                                                                | live |
+| Database migration                | `20261209120000_pstn_voipms_telnyx` applied to the production schema                                                                                               | live |
 
 ---
 

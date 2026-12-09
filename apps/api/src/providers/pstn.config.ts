@@ -225,14 +225,11 @@ export class PstnConfig {
         },
         presence('VOIP_MS_API_PASSWORD', this.voipmsApiPassword, 8),
         presence('VOIP_MS_WEBHOOK_SECRET', this.voipmsWebhookSecret, 24),
-        presence('VOIP_MS_SIP_USERNAME', this.voipmsSipUsername, 4),
-        presence('VOIP_MS_SIP_PASSWORD', this.get('VOIP_MS_SIP_PASSWORD'), 8),
-        shapeOf(
-          'VOIP_MS_SIP_POP',
-          this.voipmsSipPop,
-          /^[a-z0-9.-]+\.[a-z]{2,}$/i,
-          'present but not a hostname',
-        ),
+        // The trunk's SIP username/password/POP are deliberately NOT listed here. They
+        // live in the FreeSWITCH host's environment, not in this process, so this table
+        // has no way to know them — listing them as "missing" on a deployment whose
+        // gateway is demonstrably REGED was worse than saying nothing. The authoritative
+        // answer is the gateway check, which reads the switch.
       ];
     }
 
@@ -244,8 +241,8 @@ export class PstnConfig {
         /^[A-Za-z0-9+/]{40,}={0,2}$/,
         'present but not a base64 Ed25519 key',
       ),
-      presence('TELNYX_SIP_USERNAME', this.telnyxSipUsername, 4),
-      presence('TELNYX_SIP_PASSWORD', this.get('TELNYX_SIP_PASSWORD'), 8),
+      // TELNYX_SIP_USERNAME / TELNYX_SIP_PASSWORD / TELNYX_SIP_PROXY are host-side too,
+      // for the same reason as the VoIP.ms pair above.
       presence('TELNYX_CONNECTION_ID', this.telnyxConnectionId, 6),
       presence('TELNYX_OUTBOUND_VOICE_PROFILE_ID', this.telnyxOutboundVoiceProfileId, 6),
     ];

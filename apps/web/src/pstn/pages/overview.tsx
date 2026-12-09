@@ -188,6 +188,11 @@ export function PstnDiagnosticsPage({ provider }: { provider: PstnProvider }) {
         <p className="mt-2 text-xs text-slate-500">
           Values are never shown here, only presence and shape.
         </p>
+        <p className="mt-1 text-xs text-slate-500">
+          This table covers the API&apos;s own environment. The trunk&apos;s SIP username, password
+          and POP live on the FreeSWITCH host and are not readable from here — their real state is
+          the gateway check above.
+        </p>
       </PstnCard>
 
       <PstnCard title="Recent webhooks">
