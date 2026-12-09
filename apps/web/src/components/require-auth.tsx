@@ -69,6 +69,11 @@ export function RequireAuth() {
   if (inVoipms) return <Outlet />;
   const inTelnyx = location.pathname === '/telnyx' || location.pathname.startsWith('/telnyx/');
   if (inTelnyx) return <Outlet />;
+  // The Magenta eSIM page (/magenta). It has no carrier credentials to gate — the
+  // Google Sheet it writes to is the account's — but a voice-app account must not be
+  // bounced away from it either, for the same reason as the portals above.
+  const inMagenta = location.pathname === '/magenta' || location.pathname.startsWith('/magenta/');
+  if (inMagenta) return <Outlet />;
   if (user?.experience === 'voice' && !inVoiceApp) {
     return <Navigate to="/voice" replace />;
   }

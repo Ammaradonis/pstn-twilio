@@ -1,4 +1,8 @@
-import { normalizeDialablePhoneNumber, type SheetDialRowDto } from '@pstn-twilio/shared';
+import {
+  normalizeDialablePhoneNumber,
+  type DialingCountry,
+  type SheetDialRowDto,
+} from '@pstn-twilio/shared';
 import { useQuery } from '@tanstack/react-query';
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 
@@ -37,7 +41,7 @@ function writePosition(spreadsheetId: string, sheetTitle: string, row: number): 
  * The number to dial from a phone cell. A cell may list several numbers
  * ("512-555-0101 / 512-555-0102"); the first dialable one is used.
  */
-export function dialableFromCell(cell: string, country: 'US' | 'GB'): string | null {
+export function dialableFromCell(cell: string, country: DialingCountry): string | null {
   const whole = normalizeDialablePhoneNumber(cell, country);
   if (whole) return whole;
   for (const piece of cell.split(/[/,;|\n]|\bor\b|\s{2,}/i)) {
@@ -55,7 +59,7 @@ function statusLabel(status: string): string {
 interface SheetDialerProps {
   spreadsheetId: string | null;
   sheetTitle: string | null;
-  dialingCountry: 'US' | 'GB';
+  dialingCountry: DialingCountry;
   /** A call can be placed (number loaded, device up, microphone allowed, nothing being set up). */
   canDial: boolean;
   inCall: boolean;

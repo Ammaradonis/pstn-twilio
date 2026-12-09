@@ -39,6 +39,12 @@ const SignalwireApp = lazy(() =>
 // client (and vice versa).
 const VoipmsApp = lazy(() => import('./voipms/voipms-app').then((m) => ({ default: m.VoipmsApp })));
 const TelnyxApp = lazy(() => import('./telnyx/telnyx-app').then((m) => ({ default: m.TelnyxApp })));
+// The Magenta eSIM page: no carrier credentials and no SIP runtime at all — it hands
+// numbers to the iPhone's Phone app with a tel: link. Code-split so no other page
+// downloads it.
+const MagentaApp = lazy(() =>
+  import('./magenta/magenta-app').then((m) => ({ default: m.MagentaApp })),
+);
 
 export function App() {
   return (
@@ -89,6 +95,17 @@ export function App() {
           element={
             <Suspense fallback={<div className="min-h-screen bg-white" />}>
               <TelnyxApp />
+            </Suspense>
+          }
+        />
+        {/* The Magenta eSIM page. Nothing on it registers as a carrier endpoint: it
+            hands numbers to the iPhone's Phone app, so `experience` must never
+            redirect it either. */}
+        <Route
+          path="/magenta/*"
+          element={
+            <Suspense fallback={<div className="min-h-screen bg-white" />}>
+              <MagentaApp />
             </Suspense>
           }
         />

@@ -20,6 +20,12 @@ export default mergeConfig(
       environment: 'jsdom',
       setupFiles: ['./src/test/setup.ts'],
       include: ['src/**/*.test.{ts,tsx}'],
+      // The Dial pages mount the whole shared workspace, which takes a second or two
+      // per test in jsdom and more than five on a loaded machine or a shared CI
+      // runner. The default 5 s timeout turned a green suite red at random; assertion
+      // failures still fail, they just are not racing the clock any more.
+      testTimeout: 30_000,
+      hookTimeout: 30_000,
     },
   }),
 );

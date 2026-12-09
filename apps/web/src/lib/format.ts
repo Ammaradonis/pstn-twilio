@@ -5,6 +5,10 @@ export function formatPhone(e164: string): string {
   if (value.startsWith('+1') && value.length === 12) {
     return `+1 (${value.slice(2, 5)}) ${value.slice(5, 8)}-${value.slice(8)}`;
   }
+  // Austrian numbers are written operator-first: +43 664 1234567.
+  if (value.startsWith('+43') && value.length > 6) {
+    return `+43 ${value.slice(3, 6)} ${value.slice(6)}`;
+  }
   return value;
 }
 

@@ -62,6 +62,8 @@ Frontend: <http://localhost:5173>
 
 ## Documentation
 
+- [`docs/magenta/README.md`](docs/magenta/README.md) — the eSIM page at `/magenta`: calls
+  through the iPhone's Phone app on the Magenta number, no carrier and no per-minute cost
 - [`docs/RESEARCH.md`](docs/RESEARCH.md) — Phase-1 research with sources
 - [`docs/adr/0001-telephony-architecture.md`](docs/adr/0001-telephony-architecture.md) — Architecture decision record
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module map + data-flow diagrams
