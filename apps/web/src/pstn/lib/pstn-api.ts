@@ -11,20 +11,47 @@ import type {
   PstnSendMessageInput,
 } from '@pstn-twilio/shared';
 
-import { request } from '../../lib/api-client';
+import { request, requestBlob } from '../../lib/api-client';
 
 /**
  * The API client for the two carrier portals.
  *
  * Built on the console's shared `request` helper so authentication, error
  * normalisation and the 401 → re-authenticate path behave exactly as they do
- * everywhere else in this application. It is a separate module from
- * `softphone/lib/softphone-api.ts` so that a VoIP.ms page cannot import the BulkVS
- * client by accident, and every path it builds is namespaced by the provider.
- *
- * The base URL already ends in `/api` (`VITE_API_BASE_URL`), so paths here start at
- * `/voipms` or `/telnyx`.
+ * everywhere else in this application — only the origin differs. It is a separate
+ * module from `softphone/lib/softphone-api.ts` so that a VoIP.ms page cannot import
+ * the BulkVS client by accident, and every path it builds is namespaced by the
+ * provider.
  */
+
+/**
+ * The origin that serves the two carrier portals.
+ *
+ * They are NOT served by `VITE_API_BASE_URL`. The Twilio/SignalWire/BulkVS API runs in
+ * a Fly organisation the operator's own Fly account cannot administer, so its secrets
+ * cannot hold the carrier API keys. The PSTN endpoints therefore have their own
+ * deployment (`deploy/pstn-providers.toml`) on their own hostname, and this client is
+ * the only thing that talks to it. The default is the production host so a build with
+ * no extra configuration still works, exactly as the SignalWire client does.
+ */
+export const PSTN_API_BASE: string =
+  (import.meta.env.VITE_PSTN_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') ||
+  'https://pstn-api.bestsoftphone.site/api';
+
+function base(provider: PstnProvider): string {
+  return provider === 'VOIPMS' ? '/voipms' : '/telnyx';
+}
+
+interface CallOptions {
+  method?: 'GET' | 'POST' | 'PATCH';
+  body?: unknown;
+  query?: Record<string, string | number | boolean | undefined>;
+}
+
+/** Every call goes to the PSTN deployment; the shared transport keeps error handling identical. */
+function call<T>(path: string, opts: CallOptions = {}): Promise<T> {
+  return request<T>(path, { ...opts, baseUrl: PSTN_API_BASE });
+}
 
 export interface PstnCardDto {
   provider: PstnProvider;
@@ -68,33 +95,29 @@ export interface PstnRecordingDto {
   ready: boolean;
 }
 
-function base(provider: PstnProvider): string {
-  return provider === 'VOIPMS' ? '/voipms' : '/telnyx';
-}
-
 export function pstnApi(provider: PstnProvider) {
   const root = base(provider);
 
   return {
     provider,
 
-    bootstrap: () => request<PstnCardDto>(`${root}/bootstrap`),
-    health: () => request<PstnHealthDto>(`${root}/health`),
-    diagnostics: () => request<PstnDiagnosticsDto>(`${root}/diagnostics`),
+    bootstrap: () => call<PstnCardDto>(`${root}/bootstrap`),
+    health: () => call<PstnHealthDto>(`${root}/health`),
+    diagnostics: () => call<PstnDiagnosticsDto>(`${root}/diagnostics`),
 
-    numbers: () => request<PstnNumberDto[]>(`${root}/numbers`),
-    number: (numberId: string) => request<PstnNumberDto>(`${root}/numbers/${numberId}`),
-    syncNumbers: () => request<PstnNumberSyncResultDto>(`${root}/numbers/sync`, { method: 'POST' }),
+    numbers: () => call<PstnNumberDto[]>(`${root}/numbers`),
+    number: (numberId: string) => call<PstnNumberDto>(`${root}/numbers/${numberId}`),
+    syncNumbers: () => call<PstnNumberSyncResultDto>(`${root}/numbers/sync`, { method: 'POST' }),
     updateNumber: (
       numberId: string,
       patch: { inboundEnabled?: boolean; outboundEnabled?: boolean; friendlyName?: string | null },
-    ) => request<PstnNumberDto>(`${root}/numbers/${numberId}`, { method: 'PATCH', body: patch }),
+    ) => call<PstnNumberDto>(`${root}/numbers/${numberId}`, { method: 'PATCH', body: patch }),
 
     calls: (params: { cursor?: string; limit?: number; direction?: 'INBOUND' | 'OUTBOUND' } = {}) =>
-      request<PstnCallPageDto>(`${root}/calls`, {
+      call<PstnCallPageDto>(`${root}/calls`, {
         query: { cursor: params.cursor, limit: params.limit, direction: params.direction },
       }),
-    call: (callId: string) => request<PstnCallPageDto['items'][number]>(`${root}/calls/${callId}`),
+    call: (callId: string) => call<PstnCallPageDto['items'][number]>(`${root}/calls/${callId}`),
 
     prepareCall: (input: {
       phoneNumberId: string;
@@ -102,7 +125,7 @@ export function pstnApi(provider: PstnProvider) {
       deviceId: string;
       recordCall?: boolean;
     }) =>
-      request<{
+      call<{
         provider: PstnProvider;
         intentId: string;
         numberId: string;
@@ -114,37 +137,38 @@ export function pstnApi(provider: PstnProvider) {
         recordCall: boolean;
       }>(`${root}/calls/prepare`, { method: 'POST', body: input }),
 
-    hangup: (callId: string) => request(`${root}/calls/${callId}/hangup`, { method: 'POST' }),
-    hold: (callId: string) => request(`${root}/calls/${callId}/hold`, { method: 'POST' }),
-    resume: (callId: string) => request(`${root}/calls/${callId}/resume`, { method: 'POST' }),
+    hangup: (callId: string) => call(`${root}/calls/${callId}/hangup`, { method: 'POST' }),
+    hold: (callId: string) => call(`${root}/calls/${callId}/hold`, { method: 'POST' }),
+    resume: (callId: string) => call(`${root}/calls/${callId}/resume`, { method: 'POST' }),
     dtmf: (callId: string, digits: string) =>
-      request(`${root}/calls/${callId}/dtmf`, { method: 'POST', body: { digits } }),
+      call(`${root}/calls/${callId}/dtmf`, { method: 'POST', body: { digits } }),
     claim: (callId: string, deviceId: string) =>
-      request<{ claimed: boolean; answeringDeviceId: string | null }>(
+      call<{ claimed: boolean; answeringDeviceId: string | null }>(
         `${root}/calls/${callId}/claim`,
         { method: 'POST', body: { deviceId } },
       ),
     decline: (callId: string, deviceId: string) =>
-      request(`${root}/calls/${callId}/decline`, { method: 'POST', body: { deviceId } }),
+      call(`${root}/calls/${callId}/decline`, { method: 'POST', body: { deviceId } }),
 
     messages: (params: { cursor?: string; limit?: number } = {}) =>
-      request<PstnMessagePageDto>(`${root}/messages`, {
+      call<PstnMessagePageDto>(`${root}/messages`, {
         query: { cursor: params.cursor, limit: params.limit },
       }),
     sendMessage: (input: PstnSendMessageInput) =>
-      request<PstnMessageDto>(`${root}/messages`, { method: 'POST', body: input }),
-    conversations: () => request<PstnConversationDto[]>(`${root}/conversations`),
+      call<PstnMessageDto>(`${root}/messages`, { method: 'POST', body: input }),
+    conversations: () => call<PstnConversationDto[]>(`${root}/conversations`),
     thread: (conversationKey: string) =>
-      request<PstnMessageDto[]>(`${root}/conversations/${encodeURIComponent(conversationKey)}`),
+      call<PstnMessageDto[]>(`${root}/conversations/${encodeURIComponent(conversationKey)}`),
     markRead: (conversationKey: string) =>
-      request(`${root}/conversations/${encodeURIComponent(conversationKey)}/read`, {
-        method: 'POST',
-      }),
+      call(`${root}/conversations/${encodeURIComponent(conversationKey)}/read`, { method: 'POST' }),
 
-    recordings: () => request<PstnRecordingDto[]>(`${root}/recordings`),
+    recordings: () => call<PstnRecordingDto[]>(`${root}/recordings`),
+    /** Playback is an authenticated request, so it is fetched as a blob, never linked. */
+    recordingMedia: (recordingId: string) =>
+      requestBlob(`${root}/recordings/${recordingId}/media`, PSTN_API_BASE),
 
     mintCredential: (input: { deviceId: string; name?: string; platform?: string }) =>
-      request<PstnRegistrationDto>(`${root}/device/credentials`, { method: 'POST', body: input }),
+      call<PstnRegistrationDto>(`${root}/device/credentials`, { method: 'POST', body: input }),
   };
 }
 

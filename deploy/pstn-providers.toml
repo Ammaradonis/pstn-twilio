@@ -1,0 +1,64 @@
+# Fly.io configuration for the PSTN provider API — the backend for /voipms and
+# /telnyx only.
+#
+# WHY THIS EXISTS SEPARATELY FROM `fly.toml`
+#
+# `fly.toml` deploys `pstn-twilio-api`, the application that serves the Twilio
+# console, the SignalWire portal's shared endpoints and the BulkVS softphone. That app
+# lives in a Fly organisation the operator's own Fly account cannot see (its deploy
+# token belongs to `goftheweek`, and the only app there is `pstn-signalwire-api`), so
+# its secrets cannot be managed from the account that owns this repository's
+# credentials.
+#
+# Rather than repoint `api.bestsoftphone.site` — which would put Twilio, SignalWire and
+# BulkVS at risk — the two new carrier portals get their own API process, on their own
+# hostname, in the organisation the operator controls:
+#
+#     https://pstn-api.bestsoftphone.site/api/voipms/*
+#     https://pstn-api.bestsoftphone.site/api/telnyx/*
+#
+# Both processes share one Postgres schema and one Redis, so the durable call ledger,
+# the credential table and the bridge's event stream are common. The FreeSWITCH
+# `mod_xml_curl` bindings still point at `api.bestsoftphone.site`, which continues to
+# serve the directory and dialplan — that path needs no carrier API key.
+#
+# Deploy:
+#   flyctl deploy . -c deploy/pstn-providers.toml --dockerfile deploy/api.Dockerfile --remote-only
+#
+# Rollback: `flyctl apps destroy pstn-providers-api`, remove the DNS record, and revert
+# the web client's VITE_PSTN_API_BASE_URL. Nothing on `api.bestsoftphone.site` changes.
+
+app = "pstn-providers-api"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = "10s"
+
+[build]
+  dockerfile = "api.Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3000"
+  # The two carrier portals are the only consumers of this deployment.
+  PSTN_VOIPMS_ENABLED = "true"
+  PSTN_TELNYX_ENABLED = "true"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory_mb = 512
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/api/health"

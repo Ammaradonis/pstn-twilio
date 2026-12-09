@@ -91,6 +91,16 @@ interface RequestOptions {
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /**
+   * Overrides the API origin for this call. Additive and defaulted, so every existing
+   * caller keeps using `VITE_API_BASE_URL` untouched.
+   *
+   * It exists because the two carrier portals are served by a separate API deployment
+   * (`deploy/pstn-providers.toml`): the application they would otherwise call is in a
+   * Fly organisation the operator cannot administer, so its secrets cannot hold the
+   * carrier keys. One shared transport, two origins, no second error-handling path.
+   */
+  baseUrl?: string;
 }
 
 export class ApiError extends Error {
@@ -152,7 +162,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
 
   const res = await send(
-    `${BASE_URL}${path}${buildQuery(opts.query)}`,
+    `${opts.baseUrl ?? BASE_URL}${path}${buildQuery(opts.query)}`,
     {
       method: opts.method ?? 'GET',
       credentials: 'include',
@@ -188,7 +198,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
 export async function requestUpload<T>(
   path: string,
   file: Blob,
-  opts: Pick<RequestOptions, 'query' | 'timeoutMs'> = {},
+  opts: Pick<RequestOptions, 'query' | 'timeoutMs' | 'baseUrl'> = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -198,7 +208,7 @@ export async function requestUpload<T>(
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const res = await send(
-    `${BASE_URL}${path}${buildQuery(opts.query)}`,
+    `${opts.baseUrl ?? BASE_URL}${path}${buildQuery(opts.query)}`,
     {
       method: 'POST',
       credentials: 'include',
@@ -226,13 +236,13 @@ export async function requestUpload<T>(
   return (await res.json()) as T;
 }
 
-export async function requestBlob(path: string): Promise<Blob> {
+export async function requestBlob(path: string, baseUrl?: string): Promise<Blob> {
   const headers: Record<string, string> = { Accept: 'audio/mpeg' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const res = await send(
-    `${BASE_URL}${path}`,
+    `${baseUrl ?? BASE_URL}${path}`,
     {
       method: 'GET',
       credentials: 'include',

@@ -35,6 +35,12 @@ interface PostCallStatusPanelProps {
   onDismiss: () => void;
   /** True while the panel holds statuses or notes that have not been pushed. */
   onUnsavedChange?: (callId: string, unsaved: boolean) => void;
+  /**
+   * The chosen statuses, in selection order. Fired when they change, so a line whose
+   * call happened outside the browser (the Magenta eSIM line) can close its own record
+   * of the call with the same answer that goes to the sheet.
+   */
+  onStatusesChange?: (tags: readonly CallStatusTag[]) => void;
 }
 
 interface Draft {
@@ -99,6 +105,7 @@ export function PostCallStatusPanel({
   sheetTitle,
   onDismiss,
   onUnsavedChange,
+  onStatusesChange,
 }: PostCallStatusPanelProps) {
   const [initial] = useState(() => readDraft(callId));
   const [selected, setSelected] = useState<CallStatusTag[]>(initial.selected);
@@ -167,6 +174,16 @@ export function PostCallStatusPanel({
   useEffect(() => {
     onUnsavedChange?.(callId, unsaved);
   }, [callId, unsaved, onUnsavedChange]);
+
+  // The selection, once per distinct set of tags: the host may pass a fresh closure on
+  // every render, and the chosen statuses are what matters, not the identity.
+  const firedSignature = useRef<string | null>(null);
+  useEffect(() => {
+    const current = selected.join('|');
+    if (firedSignature.current === current) return;
+    firedSignature.current = current;
+    onStatusesChange?.(selected);
+  }, [selected, onStatusesChange]);
 
   const toggle = (tag: CallStatusTag) => {
     setSelected((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));

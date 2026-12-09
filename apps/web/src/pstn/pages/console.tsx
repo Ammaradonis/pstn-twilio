@@ -444,14 +444,27 @@ export function PstnSettingsPage({ provider }: { provider: PstnProvider }) {
                   {formatWhen(recording.startedAt)}
                 </span>
                 {recording.ready ? (
-                  <a
-                    className="ml-auto rounded border border-slate-300 px-2 py-1 text-xs"
-                    href={`${import.meta.env.VITE_API_BASE_URL ?? '/api'}/${
-                      provider === 'VOIPMS' ? 'voipms' : 'telnyx'
-                    }/recordings/${recording.id}/media`}
+                  <PstnButton
+                    className="ml-auto text-xs"
+                    onClick={() => {
+                      // An <a href> cannot carry the bearer token, so the media is
+                      // fetched through the authenticated client and handed to the
+                      // browser as an object URL.
+                      void api
+                        .recordingMedia(recording.id)
+                        .then((blob) => {
+                          const url = URL.createObjectURL(blob);
+                          const anchor = document.createElement('a');
+                          anchor.href = url;
+                          anchor.download = `recording-${recording.id}.wav`;
+                          anchor.click();
+                          window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+                        })
+                        .catch(() => undefined);
+                    }}
                   >
                     Download
-                  </a>
+                  </PstnButton>
                 ) : null}
               </li>
             ))}
