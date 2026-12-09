@@ -1,7 +1,6 @@
 import {
   normalizeDialablePhoneNumber,
   type CallStatus,
-  type CallStatusTag,
   type LastDialDto,
   type OutboundCallPreparationDto,
 } from '@pstn-twilio/shared';
@@ -20,7 +19,6 @@ import {
   useBrowserRecordingStatus,
 } from '../lib/browser-recordings';
 import type { RecordableCall } from '../lib/call-recorder';
-import { dialCountryCopy, dialCountryFor, keepsNationalFormat } from '../lib/dial-country';
 import type { DialHistorySource } from '../lib/dial-history';
 import { formatClock, formatDate, formatPhone } from '../lib/format';
 import { watchRecordingDownload } from '../lib/recording-downloads';
@@ -186,8 +184,8 @@ const CONNECTION_LABELS: Record<string, string> = {
   closed: 'Call ended.',
 };
 
-function describeConnectionState(state: string, labels?: Record<string, string>): string {
-  return labels?.[state] ?? CONNECTION_LABELS[state] ?? `Call state: ${state}`;
+function describeConnectionState(state: string): string {
+  return CONNECTION_LABELS[state] ?? `Call state: ${state}`;
 }
 
 /** The phone behind a Dial page: Twilio's voice runtime, or an adapter over a SIP softphone. */
@@ -225,7 +223,7 @@ export interface DialLine {
 }
 
 export interface DialProvider {
-  key: 'twilio' | 'bulkvs' | 'signalwire' | 'voipms' | 'telnyx' | 'magenta';
+  key: 'twilio' | 'bulkvs' | 'signalwire' | 'voipms' | 'telnyx';
   /** Carrier name, e.g. "Twilio". */
   name: string;
   /** Prefix of this line's browser-storage keys. */
@@ -250,31 +248,6 @@ export interface DialProvider {
   /** Notices under the header, e.g. "no emergency calls". */
   notices?: ReactNode;
   onReconnect?: () => void;
-  /**
-   * Replaces the "Device readiness" card for a line whose audio never reaches this
-   * page: the Magenta eSIM page hands the call to the iPhone's Phone app, so WebRTC,
-   * registration and microphone pills would describe a device that does not exist.
-   */
-  readinessPanel?: ReactNode;
-  /**
-   * Hides Mute and Hangup. Off for every browser softphone; on for a line this page
-   * cannot control, where a Mute that mutes nothing and a Hangup that hangs up nothing
-   * would be lies.
-   */
-  deviceControlsHidden?: boolean;
-  /** Overrides what the live state says to the user, e.g. for a call placed elsewhere. */
-  connectionLabels?: Record<string, string>;
-  /** Told which statuses the post-call panel holds, e.g. to close a line's own record. */
-  onCallStatuses?: (call: DialCallOutcome, tags: readonly CallStatusTag[]) => void;
-}
-
-/** What the post-call panel knows about the call whose sheet row it is writing. */
-export interface DialCallOutcome {
-  /** The panel's id, stable for the call's whole life. */
-  id: string;
-  destinationE164: string;
-  /** ISO-8601 hangup time the panel writes into the sheet. */
-  endedAt: string;
 }
 
 export function DialWorkspace({
@@ -298,10 +271,8 @@ export function DialWorkspace({
     isError: line.loadError,
   };
   const callerId = line.e164 ?? undefined;
-  const dialingCountry = dialCountryFor(callerId, line.country);
-  const countryCopy = dialCountryCopy(dialingCountry);
-  // The national format keeps its trunk zero while it is being typed ("0664…").
-  const nationalFormat = keepsNationalFormat(dialingCountry);
+  const dialingCountry = line.country === 'GB' || callerId?.startsWith('+44') ? 'GB' : 'US';
+  const isUk = dialingCountry === 'GB';
   const callInFlight = useRef(false);
   const clipboardInFlight = useRef(false);
   const [submitting, setSubmitting] = useState(false);
@@ -414,11 +385,9 @@ export function DialWorkspace({
   const sendDtmfDigits = voice.sendDigits;
 
   function setDestinationFromInput(value: string) {
-    // Keep partial national numbers intact: a valid ten-digit prefix can still be
+    // Keep partial UK numbers intact: a valid ten-digit prefix can still be
     // part of an eleven-digit national number while the user is typing.
-    setDestination(
-      nationalFormat ? value.trim() : (normalizeDialablePhoneNumber(value) ?? value.trim()),
-    );
+    setDestination(isUk ? value.trim() : (normalizeDialablePhoneNumber(value) ?? value.trim()));
   }
 
   function appendDestinationKey(key: (typeof DIALPAD_KEYS)[number]) {
@@ -431,7 +400,7 @@ export function DialWorkspace({
     }
 
     setDestination((prev) =>
-      nationalFormat ? prev + key : (normalizeDialablePhoneNumber(prev + key) ?? prev + key),
+      isUk ? prev + key : (normalizeDialablePhoneNumber(prev + key) ?? prev + key),
     );
   }
 
@@ -618,7 +587,11 @@ export function DialWorkspace({
       return;
     }
     if (!destinationNumber) {
-      setPageError(countryCopy.empty);
+      setPageError(
+        isUk
+          ? 'Enter a UK phone number, such as 020 7946 0018 or +44 20 7946 0018.'
+          : 'Enter a valid U.S. phone number, such as +1 530-441-9961.',
+      );
       return;
     }
     const refused = provider.checkDestination?.(destinationNumber) ?? null;
@@ -773,11 +746,15 @@ export function DialWorkspace({
       const pasted = await navigator.clipboard.readText();
       const normalized = normalizeDialablePhoneNumber(pasted, dialingCountry);
       if (!normalized) {
-        setPageError(countryCopy.pasteError);
+        setPageError(
+          isUk
+            ? 'Copy one complete UK phone number, or text containing just one phone number.'
+            : 'Clipboard does not contain a dialable phone number.',
+        );
         return;
       }
       setDestination(normalized);
-      await placeCall(normalized, { skipRepeatWarning: nationalFormat });
+      await placeCall(normalized, { skipRepeatWarning: isUk });
     } catch (err) {
       setPageError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -809,77 +786,75 @@ export function DialWorkspace({
       </header>
       {provider.notices}
 
-      {provider.readinessPanel ?? (
-        <div className="rounded border border-slate-200 bg-white p-4">
-          <h2 className="text-sm font-semibold text-slate-700">Device readiness</h2>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <StatusPill
-              label={voice.browserSupported ? 'WebRTC supported' : 'WebRTC unavailable'}
-              ok={voice.browserSupported}
-            />
+      <div className="rounded border border-slate-200 bg-white p-4">
+        <h2 className="text-sm font-semibold text-slate-700">Device readiness</h2>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <StatusPill
+            label={voice.browserSupported ? 'WebRTC supported' : 'WebRTC unavailable'}
+            ok={voice.browserSupported}
+          />
+          <StatusPill
+            label={
+              voice.registered
+                ? 'Registered'
+                : voice.reconnecting
+                  ? 'Reconnecting…'
+                  : 'Not registered'
+            }
+            ok={voice.registered}
+            pending={voice.reconnecting}
+          />
+          {!voice.reconnecting && (
             <StatusPill
               label={
-                voice.registered
-                  ? 'Registered'
-                  : voice.reconnecting
-                    ? 'Reconnecting…'
-                    : 'Not registered'
+                voice.recoveryFailed
+                  ? 'Connection unavailable'
+                  : voice.ready
+                    ? 'Ready'
+                    : 'Initializing…'
               }
-              ok={voice.registered}
-              pending={voice.reconnecting}
+              ok={voice.ready}
             />
-            {!voice.reconnecting && (
-              <StatusPill
-                label={
-                  voice.recoveryFailed
-                    ? 'Connection unavailable'
-                    : voice.ready
-                      ? 'Ready'
-                      : 'Initializing…'
-                }
-                ok={voice.ready}
-              />
-            )}
+          )}
+          <StatusPill
+            label={`Mic: ${voice.micPermission}`}
+            ok={voice.micPermission === 'granted'}
+          />
+          {voice.active && voice.wakeLockSupported && (
             <StatusPill
-              label={`Mic: ${voice.micPermission}`}
-              ok={voice.micPermission === 'granted'}
+              label={voice.wakeLockHeld ? 'Screen awake' : 'Keeping screen awake…'}
+              ok={Boolean(voice.wakeLockHeld)}
+              pending={!voice.wakeLockHeld}
             />
-            {voice.active && voice.wakeLockSupported && (
-              <StatusPill
-                label={voice.wakeLockHeld ? 'Screen awake' : 'Keeping screen awake…'}
-                ok={Boolean(voice.wakeLockHeld)}
-                pending={!voice.wakeLockHeld}
-              />
-            )}
-            {voice.micPermission !== 'granted' && voice.browserSupported && (
-              <button
-                type="button"
-                onClick={() => void voice.requestMicPermission?.()}
-                className="rounded border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
-              >
-                {voice.micPermission === 'denied'
-                  ? 'Re-check Microphone Permission'
-                  : 'Enable Microphone'}
-              </button>
-            )}
-          </div>
-          {voice.recoveryFailed && provider.onReconnect && (
+          )}
+          {voice.micPermission !== 'granted' && voice.browserSupported && (
             <button
               type="button"
-              onClick={provider.onReconnect}
-              className="mt-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
+              onClick={() => void voice.requestMicPermission?.()}
+              className="rounded border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
             >
-              Reconnect
+              {voice.micPermission === 'denied'
+                ? 'Re-check Microphone Permission'
+                : 'Enable Microphone'}
             </button>
           )}
-          {provider.lineSelector ??
-            (callerId && (
-              <p className="mt-2 text-xs text-slate-500">
-                Caller ID: <span className="font-mono">{callerId}</span>
-              </p>
-            ))}
         </div>
-      )}
+        {voice.recoveryFailed && provider.onReconnect && (
+          <button
+            type="button"
+            onClick={provider.onReconnect}
+            className="mt-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
+          >
+            Reconnect
+          </button>
+        )}
+        {provider.lineSelector ??
+          (callerId && (
+            <p className="mt-2 text-xs text-slate-500">
+              Caller ID: <span className="font-mono">{callerId}</span>
+            </p>
+          ))}
+      </div>
 
       {provider.twilio && <MicrophonePicker voice={provider.twilio} />}
       {provider.twilio && <VoiceRecovery voice={provider.twilio} />}
@@ -1039,9 +1014,9 @@ export function DialWorkspace({
               }
               setPageError(null);
               setDestination(normalized);
-              if (nationalFormat) void placeCall(normalized, { skipRepeatWarning: true });
+              if (isUk) void placeCall(normalized, { skipRepeatWarning: true });
             }}
-            placeholder={countryCopy.placeholder}
+            placeholder={isUk ? '020 7946 0018' : '+1 530-441-9961'}
             inputMode="tel"
             readOnly={inCallMode}
             className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-sm focus:border-slate-500 focus:outline-none read-only:bg-slate-50"
@@ -1094,9 +1069,19 @@ export function DialWorkspace({
             number this line called.
           </p>
         )}
-        {countryCopy.hint && <p className="mt-2 text-xs text-slate-500">{countryCopy.hint}</p>}
+        {isUk && (
+          <p className="mt-2 text-xs text-slate-500">
+            UK dialing: paste a number to convert it to +44 and call immediately.
+          </p>
+        )}
         {destination.length > 0 && !valid && (
-          <p className="mt-1 text-xs text-rose-700">{refusal ? refusal : countryCopy.invalid}</p>
+          <p className="mt-1 text-xs text-rose-700">
+            {refusal
+              ? refusal
+              : isUk
+                ? 'Enter a UK number such as 020 7946 0018 or 0161 496 0123.'
+                : 'Enter a U.S. phone number such as +1 530-441-9961 or 530-441-9961.'}
+          </p>
         )}
 
         <div className="mt-3 grid grid-cols-3 gap-2">
@@ -1282,24 +1267,20 @@ export function DialWorkspace({
           >
             {inCallMode ? 'In call' : submitting ? 'Calling…' : 'Call'}
           </button>
-          {!provider.deviceControlsHidden && (
-            <>
-              <button
-                onClick={() => voice.toggleMute()}
-                disabled={!inCallMode}
-                className="rounded border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-60"
-              >
-                {voice.isMuted ? 'Unmute' : 'Mute'}
-              </button>
-              <button
-                onClick={handleHangup}
-                disabled={!inCallMode}
-                className="rounded bg-rose-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
-              >
-                Hangup
-              </button>
-            </>
-          )}
+          <button
+            onClick={() => voice.toggleMute()}
+            disabled={!inCallMode}
+            className="rounded border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-60"
+          >
+            {voice.isMuted ? 'Unmute' : 'Mute'}
+          </button>
+          <button
+            onClick={handleHangup}
+            disabled={!inCallMode}
+            className="rounded bg-rose-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+          >
+            Hangup
+          </button>
           {/* Outbound calls only: activeCallRef holds the call this page placed. */}
           <button
             type="button"
@@ -1352,7 +1333,7 @@ export function DialWorkspace({
         )}
 
         <p className="mt-3 text-xs text-slate-500" role="status">
-          {describeConnectionState(voice.connectionState, provider.connectionLabels)}
+          {describeConnectionState(voice.connectionState)}
           <span className="ml-1 font-mono text-slate-400">({voice.connectionState})</span>
         </p>
         {provider.twilio && inCallMode && (
@@ -1375,19 +1356,6 @@ export function DialWorkspace({
           callEndedAt={panel.endedAt}
           spreadsheetId={spreadsheetId}
           sheetTitle={sheetTitle}
-          onStatusesChange={
-            provider.onCallStatuses
-              ? (tags) =>
-                  provider.onCallStatuses?.(
-                    {
-                      id: panel.id,
-                      destinationE164: panel.destinationE164,
-                      endedAt: panel.endedAt ?? '',
-                    },
-                    tags,
-                  )
-              : undefined
-          }
           onUnsavedChange={trackUnsaved}
           onDismiss={() => {
             unsavedPanels.current.delete(panel.id);

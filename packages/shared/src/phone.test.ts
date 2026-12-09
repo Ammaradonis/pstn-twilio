@@ -32,28 +32,6 @@ describe('normalizeDialablePhoneNumber', () => {
       expect(normalizeDialablePhoneNumber(input, 'GB')).toBeNull();
     },
   );
-  // Austrian national dialling for the Magenta eSIM page: the trunk zero is
-  // dropped in E.164, exactly as the UK line drops it.
-  it.each([
-    ['0664 1234567', '+436641234567'],
-    ['01 531 13', '+43153113'],
-    ['+43 664 1234567', '+436641234567'],
-    ['+43 (0)664 1234567', '+436641234567'],
-    ['0043 664 1234567', '+436641234567'],
-    ['＋43 664 123 – 4567', '+436641234567'],
-    ['Firma Muster GmbH\nTelefon: 0664 1234567\nE-Mail: office@example.at', '+436641234567'],
-    ['0664 1234567 ext. 12', '+436641234567'],
-  ])('normalizes Austrian-line clipboard %s', (input, expected) => {
-    expect(normalizeDialablePhoneNumber(input, 'AT')).toBe(expected);
-  });
-
-  it.each(['', '0664 123', '1010 Wien', '999', '0664 1234567 or 0662 123456'])(
-    'does not auto-dial incomplete or ambiguous text on the Austrian line: %s',
-    (input) => {
-      expect(normalizeDialablePhoneNumber(input, 'AT')).toBeNull();
-    },
-  );
-
   it.each([
     ['+1 530-441-9961', '+15304419961'],
     ['530-441-9961', '+15304419961'],

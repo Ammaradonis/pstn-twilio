@@ -41,27 +41,18 @@ function normalizeUsCandidate(candidate: string): string | null {
   return `+1${nationalNumber}`;
 }
 
-/**
- * The numbering plans a Dial page can dial in. `US` also accepts complete +E.164
- * numbers from anywhere; `GB` and `AT` read their own national format, where the
- * leading trunk zero is dropped in E.164 ("0664 1234567" → "+436641234567", the
- * same shape as "020 7946 0018" → "+442079460018").
- */
-export type DialingCountry = 'US' | 'GB' | 'AT';
-
 export function normalizeDialablePhoneNumber(
   value: string,
-  defaultCountry: DialingCountry = 'US',
+  defaultCountry: 'US' | 'GB' = 'US',
 ): string | null {
   const input = normalizeSeparators(value.trim());
   if (!input) return null;
-  if (defaultCountry !== 'US') {
-    // Use numbering-plan metadata for the national trunk prefix, +43 (0) / +44 (0),
-    // 0043 / 0044, mobiles and landlines. Never fall back to interpreting national
-    // digits as a US number.
-    const direct = parsePhoneNumberFromString(input, { defaultCountry, extract: false });
+  if (defaultCountry === 'GB') {
+    // Use numbering-plan metadata for UK trunk prefixes, +44 (0), 0044,
+    // mobiles and landlines. Never fall back to interpreting ten UK digits as US.
+    const direct = parsePhoneNumberFromString(input, { defaultCountry: 'GB', extract: false });
     if (direct?.isValid()) return direct.number;
-    const matches = findPhoneNumbersInText(input, defaultCountry);
+    const matches = findPhoneNumbersInText(input, 'GB');
     const numbers = [...new Set(matches.map(({ number }) => number.number))];
     return numbers.length === 1 ? numbers[0]! : null;
   }
