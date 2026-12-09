@@ -5,7 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import type { SoftphoneCallIntent } from '@prisma/client';
+import type { SoftphoneCallIntent, TelephonyProvider } from '@prisma/client';
 import type {
   SoftphoneOutboundPreparationDto,
   SoftphonePrepareOutboundInput,
@@ -65,12 +65,40 @@ export type SwitchAuthorization =
       callerIdE164: string;
       destinationE164: string;
       recordCall: boolean;
+      /**
+       * Which carrier owns the number the intent was minted for. The dialplan the
+       * API returns uses this to choose the FreeSWITCH gateway, so the gateway is
+       * never taken from the INVITE. `BULKVS` keeps the existing behaviour
+       * (`$${carrier_gateway_name}`); `VOIPMS`/`TELNYX` are served by the second
+       * `mod_xml_curl` dialplan binding, which refuses to touch a `BULKVS` intent.
+       */
+      provider: TelephonyProvider;
     }
   | { ok: false; reason: SwitchRefusalReason; userId?: string };
 
 const INTENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** FreeSWITCH channel UUIDs. */
 const CALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The shape of a destination verdict. Declared structurally so a provider can
+ * supply its own policy without this service importing that provider's module.
+ */
+export interface PrepareDestinationCheck {
+  allowed: boolean;
+  normalized: string | null;
+  destinationClass: string;
+  reason: string | null;
+  message: string;
+}
+
+/** Additive options. Calling `prepare` without them behaves exactly as before. */
+export interface PrepareOptions {
+  /** When set, the number must belong to this provider or the call is refused. */
+  provider?: TelephonyProvider;
+  /** Destination policy. Defaults to the BulkVS/NANPA policy. */
+  checkDestination?: (raw: string) => PrepareDestinationCheck;
+}
 
 @Injectable()
 export class SoftphoneIntentsService {
@@ -86,6 +114,7 @@ export class SoftphoneIntentsService {
     userId: string,
     deviceId: string,
     input: SoftphonePrepareOutboundInput,
+    options: PrepareOptions = {},
   ): Promise<SoftphoneOutboundPreparationDto> {
     const settings = await this.prisma.softphoneSettings.findUnique({ where: { userId } });
     const device = await this.prisma.softphoneDevice.findUnique({ where: { id: deviceId } });
@@ -97,13 +126,23 @@ export class SoftphoneIntentsService {
       where: { id: input.phoneNumberId },
     });
     if (!number || number.userId !== userId) throw new NotFoundException('Number not found.');
+    // Provider isolation, enforced here and not only in the controller: an intent can
+    // only ever be minted against a number that belongs to the provider whose
+    // namespace asked for it. NotFound rather than Forbidden, so the response cannot
+    // be used to probe for another provider's number ids.
+    if (options.provider && number.provider !== options.provider) {
+      throw new NotFoundException('Number not found.');
+    }
     if (!number.active) throw new BadRequestException('That number is not active.');
     if (!number.capabilitiesVoice) throw new BadRequestException('That number cannot make calls.');
     if (!number.outboundEnabled) {
       throw new BadRequestException('Outbound calling is switched off for that number.');
     }
 
-    const destination = checkDestination(input.destinationNumber);
+    // The destination policy is injected, with the BulkVS one as the default. That
+    // keeps one implementation of intent minting and spending limits for every
+    // provider while letting each carrier keep its own dialling rules.
+    const destination = (options.checkDestination ?? checkDestination)(input.destinationNumber);
     if (!destination.allowed || !destination.normalized) {
       // Every refusal keeps its own reason; nothing is collapsed into "invalid".
       await this.audit
@@ -279,6 +318,7 @@ export class SoftphoneIntentsService {
       callerIdE164: intent.callerIdE164,
       destinationE164: intent.destinationE164,
       recordCall: intent.recordCall,
+      provider: number.provider,
     };
   }
 
@@ -287,6 +327,23 @@ export class SoftphoneIntentsService {
       where: { consumedByCallId: providerCallId },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  /**
+   * Which provider an intent belongs to, without consuming it.
+   *
+   * The second `mod_xml_curl` dialplan binding (the one that serves VoIP.ms and
+   * Telnyx) runs before the BulkVS binding, and must answer "not mine" without
+   * touching a BulkVS intent. Checking the provider here rather than authorizing
+   * first is what keeps that ordering safe.
+   */
+  async providerForIntent(intentId: string): Promise<TelephonyProvider | null> {
+    if (!INTENT_ID.test(intentId)) return null;
+    const intent = await this.prisma.softphoneCallIntent.findUnique({
+      where: { id: intentId },
+      select: { phoneNumber: { select: { provider: true } } },
+    });
+    return intent?.phoneNumber?.provider ?? null;
   }
 
   /** Removes intents that can no longer be used. Called on a timer by the module. */

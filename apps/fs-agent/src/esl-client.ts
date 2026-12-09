@@ -206,12 +206,35 @@ export class EslClient extends EventEmitter<EslClientEvents> {
       return;
     }
 
-    const replyText = headers['reply-text'] ?? '';
     const next = this.pending.shift();
     if (!next) return;
     clearTimeout(next.timer);
-    next.resolve(replyText);
+    next.resolve(replyTextFor(contentType, headers, body));
   }
+}
+
+/**
+ * The text of a command reply.
+ *
+ * This was the defect that made every `api` command resolve to an empty string:
+ * FreeSWITCH answers an `api …` command with `Content-Type: api/response` and puts
+ * the result in the **body**, leaving `Reply-Text` off the frame entirely. Reading
+ * only `reply-text` therefore reported `version`, `sofia status`, `show channels
+ * count` and every `uuid_kill` as empty — the status panel showed blanks and every
+ * call-control command was reported as failed even when it succeeded.
+ *
+ * `api/response` bodies win; the `command/reply` style (`+OK …` in `Reply-Text`)
+ * is used when there is no body. The body is trimmed because FreeSWITCH terminates
+ * it with a newline.
+ */
+export function replyTextFor(
+  contentType: string,
+  headers: Record<string, string>,
+  body: string,
+): string {
+  const reply = headers['reply-text'] ?? '';
+  if (contentType.includes('api/response') && body.trim() !== '') return body.trim();
+  return reply.trim() !== '' ? reply : body.trim();
 }
 
 export function parseHeaders(block: string): Record<string, string> {

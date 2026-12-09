@@ -65,6 +65,19 @@ export class SoftphoneDialplanController {
         return notFound();
       }
 
+      // Additive: this binding serves the BulkVS carrier only. A VoIP.ms or Telnyx
+      // intent is left untouched (the intent has already been consumed, but consume
+      // is idempotent for the same channel uuid) and the second `mod_xml_curl`
+      // dialplan binding answers it with its own gateway. Returning "not found" here
+      // is what makes that fall-through possible, and it keeps this controller's
+      // output byte-identical for every BulkVS call.
+      if (result.provider !== 'BULKVS') {
+        this.logger.log(
+          `Intent ${result.intentId} belongs to ${result.provider}; deferring to the PSTN dialplan binding`,
+        );
+        return notFound();
+      }
+
       const xml = authorizedExtensionXml(result);
       if (!xml) {
         this.logger.error('Authorized call had a value that failed the XML safety check');

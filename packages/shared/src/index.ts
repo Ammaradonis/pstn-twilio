@@ -15,3 +15,7 @@ export * from './softphone/dial-policy';
 // The independent SignalWire platform (/signalwire/*). Additive: every symbol is
 // `Signalwire`-prefixed and nothing in the Twilio or BulkVS modules imports it.
 export * from './signalwire/index';
+// The two carrier softphones built on the existing FreeSWITCH platform, at
+// /voipms/* and /telnyx/*. Additive: every symbol is `Pstn`-prefixed and no
+// Twilio, BulkVS or SignalWire module imports it.
+export * from './pstn/index';

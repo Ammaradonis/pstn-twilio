@@ -42,6 +42,22 @@ export const WS_EVENTS = {
   SOFTPHONE_CALL_INBOUND: 'softphone.call.inbound',
   SOFTPHONE_CALL_UPDATED: 'softphone.call.updated',
   SOFTPHONE_SYNC: 'softphone.sync',
+
+  // server → client, the two carrier softphones served by the same FreeSWITCH.
+  // Provider-prefixed for the same reason the softphone ones are namespaced: a
+  // listener written for one provider can never receive another provider's payload,
+  // and neither can it accidentally receive a Twilio event.
+  VOIPMS_CALL_INBOUND: 'voipms.call.inbound',
+  VOIPMS_CALL_UPDATED: 'voipms.call.updated',
+  VOIPMS_MESSAGE_RECEIVED: 'voipms.message.received',
+  VOIPMS_MESSAGE_SENT: 'voipms.message.sent',
+  VOIPMS_HEALTH_UPDATED: 'voipms.health.updated',
+
+  TELNYX_CALL_INBOUND: 'telnyx.call.inbound',
+  TELNYX_CALL_UPDATED: 'telnyx.call.updated',
+  TELNYX_MESSAGE_RECEIVED: 'telnyx.message.received',
+  TELNYX_MESSAGE_SENT: 'telnyx.message.sent',
+  TELNYX_HEALTH_UPDATED: 'telnyx.health.updated',
 } as const;
 
 export type WsEvent = (typeof WS_EVENTS)[keyof typeof WS_EVENTS];

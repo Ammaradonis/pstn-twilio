@@ -61,6 +61,14 @@ export function RequireAuth() {
   const inSignalwire =
     location.pathname === '/signalwire' || location.pathname.startsWith('/signalwire/');
   if (inSignalwire) return <Outlet />;
+  // The VoIP.ms and Telnyx portals are the FIFTH and SIXTH areas, same rule again:
+  // `experience` never redirects them, and the API decides who may see a number.
+  // Without these two blocks a voice-app account would be bounced to /voice before
+  // the portal could render its own "not registered" state.
+  const inVoipms = location.pathname === '/voipms' || location.pathname.startsWith('/voipms/');
+  if (inVoipms) return <Outlet />;
+  const inTelnyx = location.pathname === '/telnyx' || location.pathname.startsWith('/telnyx/');
+  if (inTelnyx) return <Outlet />;
   if (user?.experience === 'voice' && !inVoiceApp) {
     return <Navigate to="/voice" replace />;
   }

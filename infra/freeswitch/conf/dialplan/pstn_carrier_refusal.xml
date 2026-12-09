@@ -1,0 +1,42 @@
+<!--
+  Static dialplan for the two new carrier contexts.
+
+  This is what FreeSWITCH uses when the API's `mod_xml_curl` dialplan binding answers
+  "not found" — an unknown DID, a number with no owner, a number whose inbound is off,
+  an API outage, or a provider that has been switched off.
+
+  It contains NO bridge to any carrier and NO bridge to any device. Every path here
+  refuses the call. That is the property the whole design rests on: the only way an
+  inbound call on these profiles can reach a browser is an extension the API returns
+  after it has proved the DID belongs to that provider and has an owner with a live
+  registration.
+
+  The rejection is a generated tone rather than a `playback` of an `ivr/*.wav`,
+  because a minimal FreeSWITCH install has no sounds tree and a missing file fails
+  silently — the caller would hear nothing at all before the hangup.
+-->
+<include>
+  <context name="voipms-carrier">
+    <extension name="voipms_inbound_refusal" continue="false">
+      <condition field="destination_number" expression="^(.*)$">
+        <action application="log" data="WARNING VoIP.ms inbound to ${destination_number} was not authorized by the API; refusing"/>
+        <action application="answer"/>
+        <action application="sleep" data="200"/>
+        <action application="playback" data="tone_stream://%(400,200,425,480);loops=2"/>
+        <action application="hangup" data="CALL_REJECTED"/>
+      </condition>
+    </extension>
+  </context>
+
+  <context name="telnyx-carrier">
+    <extension name="telnyx_inbound_refusal" continue="false">
+      <condition field="destination_number" expression="^(.*)$">
+        <action application="log" data="WARNING Telnyx inbound to ${destination_number} was not authorized by the API; refusing"/>
+        <action application="answer"/>
+        <action application="sleep" data="200"/>
+        <action application="playback" data="tone_stream://%(400,200,425,480);loops=2"/>
+        <action application="hangup" data="CALL_REJECTED"/>
+      </condition>
+    </extension>
+  </context>
+</include>

@@ -48,6 +48,31 @@
       <param name="timeout" value="5"/>
       <param name="gateway-credentials" value="softphone:$${xml_curl_secret}"/>
     </binding>
+    <!--
+      The PSTN dialplan binding (VoIP.ms + Telnyx).
+
+      It is listed FIRST so it is asked before the BulkVS dialplan binding, and that
+      ordering is safe because of how it answers:
+
+        * for an inbound call it only answers inside `voipms-carrier` /
+          `telnyx-carrier`, which the BulkVS binding ignores entirely;
+        * for an outbound call it looks the intent up WITHOUT consuming it and returns
+          "not found" unless the number belongs to VoIP.ms or Telnyx. A BulkVS intent
+          is therefore untouched and falls through to the binding below, whose output
+          is unchanged.
+
+      FreeSWITCH moves to the next binding on `<result status="not found"/>`, so an
+      API outage on this binding degrades to exactly the pre-existing behaviour.
+    -->
+    <binding name="dialplan_pstn">
+      <param name="gateway-url" value="$${softphone_api_url}/api/pstn/dialplan"/>
+      <param name="bindings" value="dialplan"/>
+      <param name="method" value="POST"/>
+      <param name="enable-cacert-check" value="true"/>
+      <param name="disable-100-continue" value="true"/>
+      <param name="timeout" value="5"/>
+      <param name="gateway-credentials" value="softphone:$${xml_curl_secret}"/>
+    </binding>
     <binding name="dialplan">
       <param name="gateway-url" value="$${softphone_api_url}/api/softphone/dialplan"/>
       <param name="bindings" value="dialplan"/>

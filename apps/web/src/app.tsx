@@ -34,6 +34,11 @@ const SoftphoneApp = lazy(() =>
 const SignalwireApp = lazy(() =>
   import('./signalwire/signalwire-app').then((m) => ({ default: m.SignalwireApp })),
 );
+// The two carrier softphones built on the existing FreeSWITCH platform. Code-split
+// like the others, and separate entries so a Telnyx user never downloads the VoIP.ms
+// client (and vice versa).
+const VoipmsApp = lazy(() => import('./voipms/voipms-app').then((m) => ({ default: m.VoipmsApp })));
+const TelnyxApp = lazy(() => import('./telnyx/telnyx-app').then((m) => ({ default: m.TelnyxApp })));
 
 export function App() {
   return (
@@ -66,6 +71,24 @@ export function App() {
           element={
             <Suspense fallback={<div className="min-h-screen bg-white" />}>
               <SignalwireApp />
+            </Suspense>
+          }
+        />
+        {/* The two carrier portals. Each has its own API namespace on the same server
+            and its own SIP registration; the router only decides where to render. */}
+        <Route
+          path="/voipms/*"
+          element={
+            <Suspense fallback={<div className="min-h-screen bg-white" />}>
+              <VoipmsApp />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/telnyx/*"
+          element={
+            <Suspense fallback={<div className="min-h-screen bg-white" />}>
+              <TelnyxApp />
             </Suspense>
           }
         />

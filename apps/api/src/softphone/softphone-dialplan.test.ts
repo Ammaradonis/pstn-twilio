@@ -34,6 +34,9 @@ const AUTHORIZED: Extract<SwitchAuthorization, { ok: true }> = {
   callerIdE164: CALLER_ID,
   destinationE164: DESTINATION,
   recordCall: false,
+  // The provider that owns the number. `BULKVS` is the pre-existing behaviour, and
+  // this fixture pins that its XML is unchanged byte for byte.
+  provider: 'BULKVS',
 };
 
 function lookupBody(overrides: Record<string, string | undefined> = {}) {
@@ -203,6 +206,9 @@ function serviceWith(fixture: Fixture = {}) {
           active: true,
           capabilitiesVoice: true,
           outboundEnabled: true,
+          // The real row always carries the owning provider; the authorization
+          // result now reports it so the dialplan can pick the right gateway.
+          provider: 'BULKVS' as const,
         }
       : fixture.number;
 

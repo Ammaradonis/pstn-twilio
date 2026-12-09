@@ -14,6 +14,12 @@ import { HealthModule } from './health/health.module';
 import { MessagesModule } from './messages/messages.module';
 import { NumbersModule } from './numbers/numbers.module';
 import { PrismaModule } from './prisma/prisma.module';
+// The two carrier softphones on the existing FreeSWITCH platform (/voipms/* and
+// /telnyx/*). Additive: they import the shared PstnModule and SoftphoneModule and
+// never touch TwilioModule, SignalWire or the BulkVS gateway.
+import { PstnModule } from './providers/pstn.module';
+import { TelnyxModule } from './providers/telnyx/telnyx.module';
+import { VoipmsModule } from './providers/voipms/voipms.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { RecordingsModule } from './recordings/recordings.module';
 import { RedisModule } from './redis/redis.module';
@@ -56,6 +62,9 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     VoicemailDropModule,
     SmsCampaignModule,
     SoftphoneModule,
+    PstnModule,
+    VoipmsModule,
+    TelnyxModule,
   ],
 })
 export class AppModule implements NestModule {

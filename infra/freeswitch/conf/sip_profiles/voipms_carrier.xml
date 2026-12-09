@@ -1,0 +1,79 @@
+<!--
+  The VoIP.ms carrier profile.
+
+  A SEPARATE PROFILE from `external` (BulkVS) and from `telnyx_carrier` on purpose:
+
+    * inbound context names a provider. `voipms-carrier` is the only context this
+      profile can route into, so a VoIP.ms INVITE can never reach Telnyx's inbound
+      handling or BulkVS's;
+    * the ACL, the port and the gateway are independent, so one carrier's
+      misconfiguration cannot admit another's traffic;
+    * an unauthenticated profile is the one place free international dialling could
+      appear. Three layers stop that here: `apply-inbound-acl` (this file), the
+      static refusal dialplan in `dialplan/pstn_carrier_refusal.xml`, and the fact
+      that the only extension that can ring a browser is served by the API for a DID
+      that belongs to this provider.
+
+  `auth-calls` is FALSE because VoIP.ms forwards an inbound call to the registered
+  contact without digest-authenticating itself; requiring auth would drop every
+  inbound call. The ACL is therefore the control, and it is generated from the
+  deployment's environment rather than committed.
+
+  Registration is REQUIRED for this carrier: VoIP.ms delivers an inbound call to the
+  address that registered last, so a lost registration silently blackholes inbound
+  calls. The agent reports the gateway state and the diagnostics page shows it.
+
+  Ports: 5062 (UDP/TCP). Distinct from 5060 (BulkVS) and 5064 (Telnyx) because two
+  Sofia profiles cannot bind one port.
+-->
+<profile name="voipms_carrier">
+  <settings>
+    <param name="auth-calls" value="false"/>
+    <param name="debug" value="0"/>
+
+    <param name="dialplan" value="XML"/>
+    <param name="context" value="voipms-carrier"/>
+    <!-- PCMU first: VoIP.ms terminates G.711u and Opus would force a transcode. -->
+    <param name="codec-prefs" value="$${carrier_codec_prefs}"/>
+
+    <param name="rtp-ip" value="$${local_ip_v4}"/>
+    <param name="sip-ip" value="$${local_ip_v4}"/>
+    <param name="ext-rtp-ip" value="$${public_ip}"/>
+    <param name="ext-sip-ip" value="$${public_ip}"/>
+
+    <param name="sip-port" value="$${voipms_sip_port}"/>
+
+    <!-- Layer 1 of 3. Must name a list defined in acl.conf.xml. -->
+    <param name="apply-inbound-acl" value="voipms-carriers"/>
+
+    <!-- VoIP.ms does not use ICE; keep the media path plain RTP to the carrier. -->
+    <param name="inbound-late-negotiation" value="true"/>
+  </settings>
+
+  <gateways>
+    <!--
+      Registration-based trunk. `$${voipms_gateway_register}` is rendered at container
+      start as `true` only when both the username and the password are present, so an
+      unconfigured deployment does not produce a retry storm against the provider.
+
+      `caller-id-in-from` is true because VoIP.ms presents the caller ID in the From
+      header for this account type; `from-user` is the subaccount, which is what they
+      authenticate.
+    -->
+    <gateway name="voipms_gateway">
+      <param name="proxy" value="$${voipms_sip_pop}"/>
+      <param name="realm" value="$${voipms_sip_pop}"/>
+      <param name="port" value="$${voipms_sip_port_remote}"/>
+      <param name="register" value="$${voipms_gateway_register}"/>
+      <param name="username" value="$${voipms_gateway_username}"/>
+      <param name="password" value="$${voipms_gateway_password}"/>
+      <param name="from-user" value="$${voipms_gateway_username}"/>
+      <param name="from-domain" value="$${voipms_sip_pop}"/>
+      <param name="expire-seconds" value="120"/>
+      <param name="retry-seconds" value="30"/>
+      <param name="caller-id-in-from" value="true"/>
+      <param name="extension" value="auto_to_user"/>
+      <param name="ping" value="30"/>
+    </gateway>
+  </gateways>
+</profile>

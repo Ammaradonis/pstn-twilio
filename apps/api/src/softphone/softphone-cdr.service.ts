@@ -180,10 +180,12 @@ export class SoftphoneCdrService {
     status: SoftphoneCallStatus,
     occurredAt: Date | null,
   ): Promise<{ applied: boolean; reason: string }> {
-    const existing = await this.prisma.softphoneCall.findUnique({
-      where: {
-        provider_providerCallId: { provider: 'FREESWITCH', providerCallId: event.providerCallId },
-      },
+    const existing = await this.prisma.softphoneCall.findFirst({
+      // A FreeSWITCH channel UUID is unique across the switch, so the provider is
+      // not part of the lookup — but the *row* keeps the provider it was created
+      // with, which is what keeps a VoIP.ms call out of the Telnyx portal.
+      where: { providerCallId: event.providerCallId },
+      orderBy: { createdAt: 'asc' },
     });
 
     if (!existing) {
@@ -285,7 +287,7 @@ export class SoftphoneCdrService {
     try {
       const call = await this.prisma.softphoneCall.create({
         data: {
-          provider: 'FREESWITCH',
+          provider: resolution.provider,
           providerCallId: event.providerCallId,
           providerBridgeLegId: event.otherLegId ?? null,
           userId: resolution.userId,
@@ -333,6 +335,14 @@ export class SoftphoneCdrService {
     fromE164: string;
     toE164: string;
     deviceId: string | null;
+    /**
+     * The carrier that owns the number. Existing rows are `FREESWITCH`; the two
+     * new carriers are recorded as themselves so the portals stay separate. A call
+     * with no resolvable owner deliberately keeps the historical `FREESWITCH`
+     * value: it is unowned, appears in no provider portal, and changing the
+     * default would have altered what existing rows mean.
+     */
+    provider: 'FREESWITCH' | 'VOIPMS' | 'TELNYX';
   } | null> {
     if (event.intentId) {
       const intent = await this.prisma.softphoneCallIntent.findUnique({
@@ -343,6 +353,7 @@ export class SoftphoneCdrService {
           destinationE164: true,
           callerIdE164: true,
           deviceId: true,
+          phoneNumber: { select: { provider: true } },
         },
       });
       if (intent) {
@@ -353,6 +364,7 @@ export class SoftphoneCdrService {
           fromE164: intent.callerIdE164,
           toE164: intent.destinationE164,
           deviceId: event.deviceId ?? intent.deviceId,
+          provider: carrierOf(intent.phoneNumber?.provider),
         };
       }
     }
@@ -360,7 +372,7 @@ export class SoftphoneCdrService {
     if (event.toE164) {
       const number = await this.prisma.softphoneNumber.findUnique({
         where: { phoneNumberE164: event.toE164 },
-        select: { userId: true, id: true },
+        select: { userId: true, id: true, provider: true },
       });
       if (number?.userId) {
         return {
@@ -370,6 +382,7 @@ export class SoftphoneCdrService {
           fromE164: event.fromE164 ?? 'anonymous',
           toE164: event.toE164,
           deviceId: null,
+          provider: carrierOf(number.provider),
         };
       }
     }
@@ -429,6 +442,7 @@ export class SoftphoneCdrService {
     id: string;
     providerCallId: string;
     userId: string | null;
+    provider?: string;
     direction: 'INBOUND' | 'OUTBOUND';
     status: string;
     fromE164: string;
@@ -454,12 +468,36 @@ export class SoftphoneCdrService {
       durationSeconds: call.durationSeconds,
       reason: call.errorDetail,
     };
+    // Provider-scoped event names, additive. A BulkVS/FREESWITCH call keeps the
+    // exact event it has always emitted; a VoIP.ms or Telnyx call gets its own
+    // name so a listener written for one portal cannot receive the other's state.
+    const eventName =
+      call.provider === 'VOIPMS'
+        ? 'voipms.call.updated'
+        : call.provider === 'TELNYX'
+          ? 'telnyx.call.updated'
+          : WS_EVENTS.SOFTPHONE_CALL_UPDATED;
     try {
-      this.realtime.emitToUser(call.userId, WS_EVENTS.SOFTPHONE_CALL_UPDATED, payload);
+      this.realtime.emitToUser(call.userId, eventName, {
+        ...payload,
+        provider: call.provider ?? 'FREESWITCH',
+      });
     } catch (error) {
       this.logger.warn(`Realtime emit failed for ${call.id}: ${String(error)}`);
     }
   }
+}
+
+/**
+ * Maps a stored provider to the carrier this ledger understands. `BULKVS` and
+ * `TWILIO` numbers are served by the existing FreeSWITCH+BulkVS platform, whose
+ * call rows have always been `FREESWITCH`; that value is preserved so no existing
+ * row changes meaning.
+ */
+function carrierOf(provider: string | null | undefined): 'FREESWITCH' | 'VOIPMS' | 'TELNYX' {
+  if (provider === 'VOIPMS') return 'VOIPMS';
+  if (provider === 'TELNYX') return 'TELNYX';
+  return 'FREESWITCH';
 }
 
 // ---------------------------------------------------------------------------

@@ -355,6 +355,53 @@ export class SoftphoneDiagnosticsService {
     };
   }
 
+  /**
+   * The switch's own health snapshot for the provider portals.
+   *
+   * Additive: `report()` and `providerStatus()` keep their existing meanings and
+   * still read `latestMediaServerReport()`. This method exposes the same snapshot
+   * plus the per-gateway map the bridge reports, which is what lets a VoIP.ms page
+   * ask about `voipms_gateway` specifically instead of inferring it from a single
+   * BulkVS-shaped field.
+   */
+  async switchState(): Promise<{
+    reachable: boolean;
+    version: string | null;
+    gatewayState: string | null;
+    gateways: Record<string, string>;
+    registrations: number | null;
+    activeCalls: number | null;
+    observedAt: string;
+  } | null> {
+    const row = await this.prisma.softphoneCallEvent.findFirst({
+      where: { eventType: 'BRIDGE_STATUS' },
+      orderBy: { receivedAt: 'desc' },
+      select: { payload: true, receivedAt: true },
+    });
+    if (!row) return null;
+    if (Date.now() - row.receivedAt.getTime() > 5 * 60 * 1000) return null;
+    const payload = row.payload as Record<string, unknown> | null;
+    if (!payload) return null;
+    const gateways: Record<string, string> = {};
+    const reported = payload.gateways;
+    if (reported && typeof reported === 'object' && !Array.isArray(reported)) {
+      for (const [name, state] of Object.entries(reported as Record<string, unknown>)) {
+        if (typeof state === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(name)) {
+          gateways[name] = state.slice(0, 64);
+        }
+      }
+    }
+    return {
+      reachable: payload.reachable === true,
+      version: typeof payload.version === 'string' ? payload.version : null,
+      gatewayState: typeof payload.gatewayState === 'string' ? payload.gatewayState : null,
+      gateways,
+      registrations: typeof payload.registrations === 'number' ? payload.registrations : null,
+      activeCalls: typeof payload.activeCalls === 'number' ? payload.activeCalls : null,
+      observedAt: row.receivedAt.toISOString(),
+    };
+  }
+
   private async unconfirmedRecordings(): Promise<number> {
     return this.prisma.softphoneRecording
       .count({ where: { storedAt: null, status: { in: ['COMPLETED', 'IN_PROGRESS'] } } })

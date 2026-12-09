@@ -25,6 +25,15 @@ export interface AgentConfig {
   eventSpec: string;
   /** Gateway name in sofia.conf, used for the status report. */
   gatewayName: string;
+  /**
+   * Every gateway the status report should query. Additive: with only
+   * FREESWITCH_GATEWAY_NAME set this is exactly that one name, so the existing
+   * BulkVS deployment reports identically. With FREESWITCH_GATEWAY_NAMES (comma
+   * separated) each gateway gets its own state in the report, which is what lets
+   * the VoIP.ms and Telnyx diagnostics ask about their own trunk instead of
+   * inferring it from BulkVS's.
+   */
+  gatewayNames: string[];
   sipProfile: string;
 
   r2: {
@@ -55,6 +64,21 @@ function optionalInt(env: NodeJS.ProcessEnv, name: string, fallback: number): nu
     throw new ConfigError(`${name} must be a positive integer.`);
   }
   return Math.floor(value);
+}
+
+/**
+ * The gateways to report. `FREESWITCH_GATEWAY_NAMES` wins when present; otherwise the
+ * single `FREESWITCH_GATEWAY_NAME` is used, which keeps every existing deployment's
+ * report byte-identical. Values are validated against a conservative pattern because
+ * they are interpolated into an ESL command.
+ */
+function gatewayNamesFrom(env: NodeJS.ProcessEnv): string[] {
+  const multi = env.FREESWITCH_GATEWAY_NAMES?.split(',').map((part) => part.trim());
+  const single = env.FREESWITCH_GATEWAY_NAME?.trim();
+  const names = (multi && multi.length > 0 ? multi : single ? [single] : ['bulkvs']).filter(
+    (name) => /^[A-Za-z0-9_.-]{1,64}$/.test(name),
+  );
+  return names.length > 0 ? names : ['bulkvs'];
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
@@ -89,6 +113,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
       env.SOFTPHONE_AGENT_EVENTS?.trim() ||
       'CHANNEL_CREATE CHANNEL_PROGRESS CHANNEL_PROGRESS_MEDIA CHANNEL_ANSWER CHANNEL_BRIDGE CHANNEL_HOLD CHANNEL_UNHOLD CHANNEL_HANGUP_COMPLETE RECORD_STOP',
     gatewayName: env.FREESWITCH_GATEWAY_NAME?.trim() || 'bulkvs',
+    gatewayNames: gatewayNamesFrom(env),
     sipProfile: env.FREESWITCH_SIP_PROFILE?.trim() || 'internal',
 
     r2: {

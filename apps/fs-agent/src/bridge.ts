@@ -1,4 +1,10 @@
 import { EslClient, type EslEvent } from './esl-client';
+import {
+  parseChannelCount,
+  parseGatewayState,
+  parseRegistrationCount,
+  parseVersion,
+} from './esl-parse';
 import { normalizeEslEvent, type NormalizedEvent } from './normalize';
 
 /**
@@ -33,6 +39,8 @@ export interface BridgeStatusReport {
   reachable: boolean;
   version: string | null;
   gatewayState: string | null;
+  /** Per-gateway state, keyed by gateway name. Additive; empty when none reported. */
+  gateways?: Record<string, string>;
   registrations: number | null;
   activeCalls: number | null;
   turnReachable: boolean | null;
@@ -66,6 +74,7 @@ export class FreeswitchBridge {
       password: string;
       eventSpec: string;
       gatewayName: string;
+      gatewayNames?: string[];
       sipProfile: string;
       log: (message: string) => void;
       onEvent: (event: NormalizedEvent) => void;
@@ -246,32 +255,47 @@ export class FreeswitchBridge {
         reachable: false,
         version: null,
         gatewayState: null,
+        gateways: {},
         registrations: null,
         activeCalls: null,
         turnReachable: null,
       };
     }
 
+    const gatewayNames = this.options.gatewayNames ?? [this.options.gatewayName];
+    const gatewayReports = await Promise.all(
+      gatewayNames.map((name) =>
+        client
+          .api(`sofia status gateway ${name}`, 3_000)
+          .then((reply) => [name, parseGatewayState(reply)] as const)
+          .catch(() => [name, null] as const),
+      ),
+    );
+    const gateways: Record<string, string> = {};
+    for (const [name, state] of gatewayReports) {
+      if (state) gateways[name] = state;
+    }
+
     const [version, gateway, registrationCount, channels] = await Promise.all([
       client.api('version', 3_000).catch(() => ''),
+      // The first gateway keeps populating `gatewayState`, which is what the
+      // existing BulkVS diagnostics read. Nothing about that field changes.
       client.api(`sofia status gateway ${this.options.gatewayName}`, 3_000).catch(() => ''),
       client.api(`sofia status profile ${this.options.sipProfile} reg`, 3_000).catch(() => ''),
       client.api('show channels count', 3_000).catch(() => ''),
     ]);
 
-    const gatewayState = /State\s+(\S+)/i.exec(gateway)?.[1] ?? null;
-    const registrations = /(\d+)\s+total/i.exec(registrationCount)?.[1];
-    const activeCalls = /(\d+)/.exec(channels)?.[1];
+    const gatewayState = parseGatewayState(gateway);
+    const registrations = parseRegistrationCount(registrationCount);
+    const activeCalls = parseChannelCount(channels);
 
     return {
       reachable: true,
-      version:
-        /FreeSWITCH\s+\(?([\w.-]+)/i.exec(version)?.[1] ??
-        version.split('\n')[0]?.slice(0, 60) ??
-        null,
+      version: parseVersion(version),
       gatewayState,
-      registrations: registrations ? Number(registrations) : null,
-      activeCalls: activeCalls ? Number(activeCalls) : null,
+      gateways,
+      registrations,
+      activeCalls,
       turnReachable: null,
     };
   }

@@ -49,12 +49,44 @@ services:
       CARRIER_IP_2: ${CARRIER_IP_2:-}
       CARRIER_IP_3: ${CARRIER_IP_3:-}
       CARRIER_IP_4: ${CARRIER_IP_4:-}
+      # ---------------------------------------------------------------------
+      # VoIP.ms and Telnyx carrier trunks.
+      #
+      # All optional. An unset pair leaves the gateway with `register=false`, so
+      # FreeSWITCH never retries a trunk it cannot authenticate, and an unset ACL
+      # entry denies every inbound INVITE. FreeSWITCH therefore starts unchanged on
+      # a deployment that has not configured these, which is what keeps the
+      # existing BulkVS and browser-calling platform unaffected.
+      #
+      # The SIP credentials are NOT the REST API credentials: they are the
+      # VoIP.ms subaccount and the Telnyx credential connection respectively, and
+      # only FreeSWITCH receives them.
+      # ---------------------------------------------------------------------
+      VOIPMS_SIP_USERNAME: ${VOIPMS_SIP_USERNAME:-}
+      VOIPMS_SIP_PASSWORD: ${VOIPMS_SIP_PASSWORD:-}
+      VOIPMS_SIP_POP: ${VOIPMS_SIP_POP:-voip.ms}
+      VOIPMS_IP_1: ${VOIPMS_IP_1:-}
+      VOIPMS_IP_2: ${VOIPMS_IP_2:-}
+      VOIPMS_IP_3: ${VOIPMS_IP_3:-}
+      VOIPMS_IP_4: ${VOIPMS_IP_4:-}
+      TELNYX_SIP_USERNAME: ${TELNYX_SIP_USERNAME:-}
+      TELNYX_SIP_PASSWORD: ${TELNYX_SIP_PASSWORD:-}
+      TELNYX_SIP_PROXY: ${TELNYX_SIP_PROXY:-sip.telnyx.com}
+      TELNYX_IP_1: ${TELNYX_IP_1:-}
+      TELNYX_IP_2: ${TELNYX_IP_2:-}
+      TELNYX_IP_3: ${TELNYX_IP_3:-}
+      TELNYX_IP_4: ${TELNYX_IP_4:-}
     volumes:
       # Mounted READ-WRITE on purpose: the entrypoint must write `vars_generated.xml`
       # beside the configuration, because `$${...}` are preprocessor variables and have to
       # be set before the tree is parsed. That is the one file written into this directory;
       # everything else is treated as read-only by convention and by review.
       - ../freeswitch/conf:/etc/freeswitch
+      # The entrypoint is mounted for the same reason the configuration is: it renders
+      # the preprocessor variables, so a change to it is a configuration change. Baking
+      # it into the image would mean a full FreeSWITCH rebuild to add a gateway.
+      # `docker compose config` validates the mount; the image's copy is overridden.
+      - ../freeswitch/scripts/entrypoint.sh:/usr/local/bin/freeswitch-entrypoint:ro
       - ./certs:/etc/freeswitch/tls:ro
       - freeswitch-db:/var/lib/freeswitch/db
       - freeswitch-log:/var/lib/freeswitch/log
@@ -123,8 +155,13 @@ services:
       SOFTPHONE_API_URL: ${SOFTPHONE_API_URL:-http://127.0.0.1:3000}
       SOFTPHONE_BRIDGE_SECRET: ${SOFTPHONE_BRIDGE_SECRET:?set SOFTPHONE_BRIDGE_SECRET}
       SOFTPHONE_SPOOL_DIR: /spool/recordings
-      SOFTPHONE_GATEWAY_NAME: bulkvs
-      SOFTPHONE_SIP_PROFILE: internal
+      # Both names are read by the bridge: FREESWITCH_GATEWAY_NAMES (plural) is the
+      # additive one that makes it report every carrier trunk. The first entry keeps
+      # populating the single `gatewayState` field the BulkVS diagnostics read, so
+      # that report is unchanged. (The previous SOFTPHONE_GATEWAY_NAME spelling was
+      # read by nothing — the agent has always looked for FREESWITCH_*.)
+      FREESWITCH_GATEWAY_NAMES: bulkvs,voipms_gateway,telnyx_gateway
+      FREESWITCH_SIP_PROFILE: internal
       # R2 is optional locally: without it, recordings stay in the spool and the agent
       # says so on every sweep instead of pretending to upload them.
       R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}

@@ -49,6 +49,7 @@ async function main(): Promise<void> {
     password: config.eslPassword,
     eventSpec: config.eventSpec,
     gatewayName: config.gatewayName,
+    gatewayNames: config.gatewayNames,
     sipProfile: config.sipProfile,
     log,
     onEvent: (event) => {

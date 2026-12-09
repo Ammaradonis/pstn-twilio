@@ -1,0 +1,60 @@
+<!--
+  The Telnyx carrier profile.
+
+  Independent of `external` (BulkVS) and `voipms_carrier` by construction: its own
+  port (5064), its own ACL list, its own gateway name and its own inbound context
+  (`telnyx-carrier`). A Telnyx INVITE therefore cannot be routed by the VoIP.ms
+  dialplan, and an outbound call can only leave through `telnyx_gateway` if the
+  number's provider is Telnyx — the API refuses to generate anything else.
+
+  AUTHENTICATION. A Telnyx credential connection is a REGISTERING trunk with its own
+  SIP username and password. Those are NOT the API key: the API key authenticates
+  REST calls and is never given to FreeSWITCH. When the connection uses IP
+  authentication instead, set `TELNYX_GATEWAY_REGISTER=false` and add Telnyx's
+  signalling addresses to `telnyx_ip_1..4`; the profile works either way because
+  both values come from the environment.
+
+  `auth-calls` is FALSE for the same reason as VoIP.ms: Telnyx forwards an inbound
+  call to the connection's endpoint without digest-authenticating itself. The ACL is
+  the control, and it is generated rather than committed.
+
+  Ports: 5064 (UDP/TCP).
+-->
+<profile name="telnyx_carrier">
+  <settings>
+    <param name="auth-calls" value="false"/>
+    <param name="debug" value="0"/>
+
+    <param name="dialplan" value="XML"/>
+    <param name="context" value="telnyx-carrier"/>
+    <param name="codec-prefs" value="$${carrier_codec_prefs}"/>
+
+    <param name="rtp-ip" value="$${local_ip_v4}"/>
+    <param name="sip-ip" value="$${local_ip_v4}"/>
+    <param name="ext-rtp-ip" value="$${public_ip}"/>
+    <param name="ext-sip-ip" value="$${public_ip}"/>
+
+    <param name="sip-port" value="$${telnyx_sip_port}"/>
+
+    <param name="apply-inbound-acl" value="telnyx-carriers"/>
+    <param name="inbound-late-negotiation" value="true"/>
+  </settings>
+
+  <gateways>
+    <gateway name="telnyx_gateway">
+      <param name="proxy" value="$${telnyx_sip_proxy}"/>
+      <param name="realm" value="$${telnyx_sip_proxy}"/>
+      <param name="port" value="$${telnyx_sip_port_remote}"/>
+      <param name="register" value="$${telnyx_gateway_register}"/>
+      <param name="username" value="$${telnyx_gateway_username}"/>
+      <param name="password" value="$${telnyx_gateway_password}"/>
+      <param name="from-user" value="$${telnyx_gateway_username}"/>
+      <param name="from-domain" value="$${telnyx_sip_proxy}"/>
+      <param name="expire-seconds" value="120"/>
+      <param name="retry-seconds" value="30"/>
+      <param name="caller-id-in-from" value="true"/>
+      <param name="extension" value="auto_to_user"/>
+      <param name="ping" value="30"/>
+    </gateway>
+  </gateways>
+</profile>

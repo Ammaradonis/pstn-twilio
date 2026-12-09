@@ -72,6 +72,76 @@ case "$SOFTPHONE_PUBLIC_IP" in
     ;;
 esac
 
+# ---------------------------------------------------------------------------
+# VoIP.ms + Telnyx gateways.
+#
+# Both are OPTIONAL. An unconfigured provider must not stop FreeSWITCH from starting,
+# because that would take the existing BulkVS and browser-calling platform down with
+# it. Instead:
+#
+#   * no credentials  -> `register=false`, so FreeSWITCH never retries a trunk it
+#                        cannot authenticate (a retry storm is how a carrier starts
+#                        rate-limiting an account);
+#   * no ACL entries  -> the generated CIDR is TEST-NET-1, so the profile denies
+#                        every inbound INVITE and fails closed.
+#
+# Everything is validated before it reaches the XML: the config tree is parsed by the
+# switch, so a stray quote in an environment variable is a startup failure at best.
+# ---------------------------------------------------------------------------
+: "${VOIPMS_SIP_PORT:=5062}"
+: "${TELNYX_SIP_PORT:=5064}"
+: "${VOIPMS_SIP_USERNAME:=}"
+: "${VOIPMS_SIP_PASSWORD:=}"
+: "${VOIPMS_SIP_POP:=voip.ms}"
+: "${TELNYX_SIP_USERNAME:=}"
+: "${TELNYX_SIP_PASSWORD:=}"
+: "${TELNYX_SIP_PROXY:=sip.telnyx.com}"
+
+# ACL entries. Same defaulting rule as the BulkVS list above.
+: "${VOIPMS_IP_1:=192.0.2.11/32}"
+: "${VOIPMS_IP_2:=192.0.2.12/32}"
+: "${VOIPMS_IP_3:=192.0.2.13/32}"
+: "${VOIPMS_IP_4:=192.0.2.14/32}"
+: "${TELNYX_IP_1:=192.0.2.21/32}"
+: "${TELNYX_IP_2:=192.0.2.22/32}"
+: "${TELNYX_IP_3:=192.0.2.23/32}"
+: "${TELNYX_IP_4:=192.0.2.24/32}"
+
+for candidate in "$VOIPMS_IP_1" "$VOIPMS_IP_2" "$VOIPMS_IP_3" "$VOIPMS_IP_4" \
+                 "$TELNYX_IP_1" "$TELNYX_IP_2" "$TELNYX_IP_3" "$TELNYX_IP_4"; do
+  if ! printf '%s' "$candidate" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$'; then
+    echo "freeswitch-entrypoint: VOIPMS_IP_* / TELNYX_IP_* contains an invalid value; refusing to start." >&2
+    exit 1
+  fi
+done
+
+for candidate in "$VOIPMS_SIP_POP" "$TELNYX_SIP_PROXY"; do
+  if ! printf '%s' "$candidate" | grep -Eq '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'; then
+    echo "freeswitch-entrypoint: a SIP POP/proxy value is not a hostname; refusing to start." >&2
+    exit 1
+  fi
+done
+
+# SIP credentials reach an XML attribute, so restrict them to a safe alphabet. This is
+# deliberately stricter than the providers require: no quote, angle bracket, space or
+# dollar sign can appear, which removes XML injection and FreeSWITCH expansion in one
+# rule. A password outside this set must be changed, not escaped.
+for candidate in "$VOIPMS_SIP_USERNAME" "$VOIPMS_SIP_PASSWORD" "$TELNYX_SIP_USERNAME" "$TELNYX_SIP_PASSWORD"; do
+  if [ -n "$candidate" ] && ! printf '%s' "$candidate" | grep -Eq '^[A-Za-z0-9._:@/+=,-]{1,128}$'; then
+    echo "freeswitch-entrypoint: a SIP credential contains unsupported characters; refusing to start." >&2
+    exit 1
+  fi
+done
+
+voipms_register=false
+if [ -n "$VOIPMS_SIP_USERNAME" ] && [ -n "$VOIPMS_SIP_PASSWORD" ]; then
+  voipms_register=true
+fi
+telnyx_register=false
+if [ -n "$TELNYX_SIP_USERNAME" ] && [ -n "$TELNYX_SIP_PASSWORD" ]; then
+  telnyx_register=true
+fi
+
 umask 027
 cat > "$TARGET.tmp" <<EOF
 <include>
@@ -84,6 +154,24 @@ cat > "$TARGET.tmp" <<EOF
   <X-PRE-PROCESS cmd="set" data="carrier_ip_2=${CARRIER_IP_2}"/>
   <X-PRE-PROCESS cmd="set" data="carrier_ip_3=${CARRIER_IP_3}"/>
   <X-PRE-PROCESS cmd="set" data="carrier_ip_4=${CARRIER_IP_4}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_sip_port=${VOIPMS_SIP_PORT}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_sip_port=${TELNYX_SIP_PORT}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_sip_pop=${VOIPMS_SIP_POP}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_sip_proxy=${TELNYX_SIP_PROXY}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_gateway_username=${VOIPMS_SIP_USERNAME}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_gateway_password=${VOIPMS_SIP_PASSWORD}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_gateway_register=${voipms_register}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_gateway_username=${TELNYX_SIP_USERNAME}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_gateway_password=${TELNYX_SIP_PASSWORD}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_gateway_register=${telnyx_register}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_ip_1=${VOIPMS_IP_1}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_ip_2=${VOIPMS_IP_2}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_ip_3=${VOIPMS_IP_3}"/>
+  <X-PRE-PROCESS cmd="set" data="voipms_ip_4=${VOIPMS_IP_4}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_ip_1=${TELNYX_IP_1}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_ip_2=${TELNYX_IP_2}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_ip_3=${TELNYX_IP_3}"/>
+  <X-PRE-PROCESS cmd="set" data="telnyx_ip_4=${TELNYX_IP_4}"/>
 </include>
 EOF
 mv "$TARGET.tmp" "$TARGET"

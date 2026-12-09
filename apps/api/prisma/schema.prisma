@@ -133,6 +133,7 @@ model User {
   softphoneCalls      SoftphoneCall[]
   softphoneIntents    SoftphoneCallIntent[]
   softphoneNumbers    SoftphoneNumber[]
+  softphoneMessages   SoftphoneMessage[]
   softphoneRecordings SoftphoneRecording[]
   softphoneVoicemails SoftphoneVoicemail[]
 
@@ -963,10 +964,16 @@ model ReadMarker {
 // or a second carrier (SignalWire) is an additive change, not a migration.
 // ===========================================================================
 
+// VOIPMS and TELNYX are additive members for the two carrier integrations added
+// later. They reuse every table below rather than duplicating the ledger: a row's
+// provider is what separates a VoIP.ms call from a Telnyx call, and every query
+// that serves a portal filters on it. No existing row changes meaning.
 enum TelephonyProvider {
   TWILIO
   FREESWITCH
   BULKVS
+  VOIPMS
+  TELNYX
 }
 
 enum SoftphoneCallDirection {
@@ -1098,6 +1105,21 @@ model SoftphoneNumber {
   // BulkVS messaging is a separate provisioned capability; until it is, this
   // stays false and the portal does not advertise messaging.
   capabilitiesSms   Boolean           @default(false) @map("capabilities_sms")
+  // Additive capability flags for the VoIP.ms / Telnyx integrations. They are
+  // never inferred: a sync writes exactly what the provider API reported, and a
+  // portal hides messaging unless the number itself says it is provisioned.
+  capabilitiesMms   Boolean           @default(false) @map("capabilities_mms")
+  smsEnabled        Boolean           @default(false) @map("sms_enabled")
+  // The provider's own identifier for this DID (VoIP.ms `did` / Telnyx phone
+  // number id). Unique per provider, so an idempotent sync can never duplicate a
+  // number, and a re-sync cannot silently attach a new row to the same DID.
+  providerNumberId  String?           @map("provider_number_id")
+  providerAccountId String?           @map("provider_account_id")
+  // Provider routing/destination detail as reported (VoIP.ms `routing`,
+  // Telnyx `connection_id`), kept verbatim so the UI never has to invent one.
+  providerRouting   String?           @map("provider_routing")
+  providerMetadata  Json?             @map("provider_metadata")
+  lastSyncedAt      DateTime?         @map("last_synced_at")
   // Which carrier trunk group terminates this DID (BulkVS portal concept).
   carrierTrunkGroup String?           @map("carrier_trunk_group")
   e911Enabled       Boolean           @default(false) @map("e911_enabled")
@@ -1112,10 +1134,12 @@ model SoftphoneNumber {
   createdAt         DateTime          @default(now()) @map("created_at")
   updatedAt         DateTime          @updatedAt @map("updated_at")
 
-  user    User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
-  calls   SoftphoneCall[]
-  intents SoftphoneCallIntent[]
+  user     User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+  calls    SoftphoneCall[]
+  intents  SoftphoneCallIntent[]
+  messages SoftphoneMessage[]
 
+  @@unique([provider, providerNumberId])
   @@index([userId])
   @@index([provider, active])
   @@map("softphone_numbers")
@@ -1149,6 +1173,11 @@ model SoftphoneCall {
   sipResponseCode     Int?                   @map("sip_response_code")
   errorCode           String?                @map("error_code")
   errorDetail         String?                @map("error_detail")
+  // Carrier-reported price, when the provider exposes one. Stored as integer
+  // micro-units of `priceCurrency` so a billable figure never loses precision in
+  // a float column. NULL means "the provider did not report a price".
+  priceMicros         BigInt?                @map("price_micros")
+  priceCurrency       String?                @map("price_currency")
   durationSeconds     Int?                   @map("duration_seconds")
   // Our own billable figure, computed from our increment; reconciled separately.
   billableSeconds     Int?                   @map("billable_seconds")
@@ -1358,6 +1387,71 @@ model SoftphoneBridgeCommand {
   @@index([providerCallId])
   @@index([expiresAt])
   @@map("softphone_bridge_commands")
+}
+
+// ===========================================================================
+// PROVIDER MESSAGING AND WEBHOOK LEDGER (VoIP.ms + Telnyx)
+//
+// Additive only. Twilio's SMS lives in `SmsMessage` and is untouched; this table
+// exists because the two new carriers have their own message identifiers,
+// delivery-status vocabularies and webhook formats, and reusing `SmsMessage`
+// would have meant overloading columns whose meaning the Twilio UI depends on.
+// ===========================================================================
+
+model SoftphoneMessage {
+  id                String            @id @default(uuid())
+  provider          TelephonyProvider
+  userId            String?           @map("user_id")
+  phoneNumberId     String?           @map("phone_number_id")
+  // The provider's own message identifier. Unique per provider so a re-delivered
+  // webhook or a retried send can never create a second row.
+  providerMessageId String?           @map("provider_message_id")
+  // Stable grouping key: provider|our E.164|peer E.164. Computed server-side so
+  // a conversation is one query and cannot be forged by the browser.
+  conversationKey   String            @map("conversation_key")
+  direction         MessageDirection
+  fromE164          String            @map("from_e164")
+  toE164            String            @map("to_e164")
+  body              String
+  // QUEUED | SENT | DELIVERED | FAILED | RECEIVED | UNDELIVERED
+  status            String
+  errorCode         String?           @map("error_code")
+  errorDetail       String?           @map("error_detail")
+  mediaMetadata     Json?             @map("media_metadata")
+  providerMetadata  Json?             @map("provider_metadata")
+  sentAt            DateTime?         @map("sent_at")
+  receivedAt        DateTime?         @map("received_at")
+  readAt            DateTime?         @map("read_at")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  user        User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  phoneNumber SoftphoneNumber? @relation(fields: [phoneNumberId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, providerMessageId])
+  @@index([provider, userId, createdAt(sort: Desc)])
+  @@index([provider, conversationKey, createdAt(sort: Desc)])
+  @@index([phoneNumberId])
+  @@map("softphone_messages")
+}
+
+// Durable inbound-webhook ledger. A webhook is persisted before it is acted on,
+// so a provider retry is recognised by `dedupeKey` and cannot be applied twice.
+// `signatureValid` records the verdict, which is what makes a rejected callback
+// auditable rather than merely dropped.
+model PstnWebhookEvent {
+  id             String            @id @default(uuid())
+  provider       TelephonyProvider
+  eventType      String            @map("event_type")
+  dedupeKey      String            @unique @map("dedupe_key")
+  signatureValid Boolean           @default(false) @map("signature_valid")
+  payload        Json
+  processedAt    DateTime?         @map("processed_at")
+  error          String?
+  createdAt      DateTime          @default(now()) @map("created_at")
+
+  @@index([provider, createdAt(sort: Desc)])
+  @@map("pstn_webhook_events")
 }
 
 // ===========================================================================

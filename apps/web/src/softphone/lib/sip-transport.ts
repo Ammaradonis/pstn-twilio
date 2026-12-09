@@ -62,7 +62,18 @@ export interface PlaceCallOptions extends CallMediaOptions {
    * routes the call, so a call without a valid one is refused.
    */
   intentId?: string;
+  /**
+   * Which header carries the intent. Defaults to the BulkVS `X-Softphone-Intent`, so
+   * nothing on the existing path changes. The VoIP.ms and Telnyx portals pass
+   * `X-Pstn-Intent`, which is the header their dialplan binding reads — one
+   * transport, two carriers, no shared magic string.
+   */
+  intentHeader?: IntentHeaderName;
 }
+
+/** The only header names this transport will set. Anything else is not sent. */
+export type IntentHeaderName = 'X-Softphone-Intent' | 'X-Pstn-Intent';
+const INTENT_HEADERS: readonly IntentHeaderName[] = ['X-Softphone-Intent', 'X-Pstn-Intent'];
 
 /** Intent ids are UUIDs. Anything else is not sent, so it cannot inject a header. */
 const INTENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -78,8 +89,13 @@ const INTENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
  */
 export const SESSION_TIMER_SECONDS = 120;
 
-export function intentHeaders(intentId: string | undefined): string[] {
-  return intentId && INTENT_ID.test(intentId) ? [`X-Softphone-Intent: ${intentId}`] : [];
+export function intentHeaders(
+  intentId: string | undefined,
+  header: IntentHeaderName = 'X-Softphone-Intent',
+): string[] {
+  if (!intentId || !INTENT_ID.test(intentId)) return [];
+  const name = INTENT_HEADERS.includes(header) ? header : 'X-Softphone-Intent';
+  return [`${name}: ${intentId}`];
 }
 
 export function audioConstraints(options?: CallMediaOptions): MediaStreamConstraints {
@@ -345,7 +361,7 @@ export function createJssipTransport(options: JssipTransportOptions): SoftphoneT
       creatingCall = true;
       try {
         session = ua.call(uri, {
-          extraHeaders: intentHeaders(callOptions?.intentId),
+          extraHeaders: intentHeaders(callOptions?.intentId, callOptions?.intentHeader),
           sessionTimersExpires: SESSION_TIMER_SECONDS,
           mediaConstraints: audioConstraints(callOptions),
           pcConfig: { iceServers: iceServers as RTCIceServer[] },
