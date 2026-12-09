@@ -69,6 +69,19 @@ import { SoftphoneController } from './softphone.controller';
     SoftphoneDevicesService,
     SoftphoneCdrService,
     SoftphoneRecordingsService,
+    // Exported for the VoIP.ms / Telnyx provider modules, which reuse this platform
+    // rather than duplicating it: the intent authorizer (outbound), the call reader/
+    // controller (hangup, hold, dtmf, claim, decline), the durable command queue
+    // (health), and the mod_xml_curl guard the dialplan binding shares.
+    //
+    // Adding an export is additive: it widens what other modules may inject and
+    // changes nothing about what this module does. Omitting these made `AppModule`
+    // fail to resolve `PstnModule` at boot, which is how the first deploy of the two
+    // new portals failed its health check.
+    SoftphoneIntentsService,
+    SoftphoneCallsService,
+    SoftphoneBridgeService,
+    SoftphoneDirectoryGuard,
   ],
 })
 export class SoftphoneModule {}
