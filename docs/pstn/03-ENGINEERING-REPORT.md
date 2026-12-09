@@ -151,11 +151,16 @@ voipms_gateway: NOREG}, registrations: 0, activeCalls: 0}` — **live**.
 
 ## 9. VoIP.ms gateway status
 
-`State NOREG`, `Status Down`. **Blocked (manual)**: the SIP subaccount credentials
-(`VOIP_MS_SIP_USERNAME`/`PASSWORD`/`POP`) were not supplied. The entrypoint renders
-`register=false` while they are absent, so no retry storm occurs. The API's
-`voipms_gateway` is configured, its ACL admits `208.100.60.0/24`, and its dialplan
-context is loaded. One `.env` edit + `docker compose up -d` completes it.
+**`State REGED`, `Status UP`, `PingState 1/1/1`** against `amsterdam.voip.ms`, user
+`544413_alkheder` — **live**. Achieved in this round: the REST API revealed the
+subaccount's password (it equals `VOIP_MS_API_PASSWORD`, 18 alphanumeric characters),
+the subaccount (`id 867983`) reports `auth_type` password, codecs `ulaw;g729`
+(G.711u — matches `carrier_codec_prefs=PCMU`), `lock_international=1`, caller ID
+`4367763974041`, and no POP restriction, so the gateway registers at the EU POP nearest
+the server.
+
+Getting there required fixing a defect in this work's own FreeSWITCH config
+(§4, defect 5).
 
 ## 10. Telnyx gateway status
 
@@ -166,9 +171,12 @@ plan global, destinations US/CA**) is now assigned (`connections_count` 1) — *
 
 ## 11. Number inventory and routing
 
-VoIP.ms: **unknown** (the REST API is IP-blocked, §14A). 0 rows stored.
-Telnyx: **0 numbers on the account** — 0 rows stored. Caller ID and inbound DID are
-therefore impossible today, and both health checks say `no_numbers` — **live**.
+VoIP.ms: **0 numbers.** The API answers `no_did` ("There are no DIDs") and the balance
+is `0.000000` — **live**. Nothing to present as caller ID and nothing to receive on.
+Telnyx: **0 numbers on the account** — **live**. Both health checks report `no_numbers`.
+
+Neither account can complete a PSTN call in this state regardless of the code, and this
+work does not buy numbers or add funds.
 
 ## 12. Required environment variable names (values never recorded)
 

@@ -73,20 +73,27 @@
   <X-PRE-PROCESS cmd="set" data="telnyx_sip_port=5064"/>
   <X-PRE-PROCESS cmd="set" data="telnyx_sip_port_remote=5060"/>
   <!--
-    The values below are DEFAULTS for an unconfigured deployment, and every one of the
-    ones that matters is overridden by `vars_generated.xml` at container start:
+    NOTHING IS DEFINED HERE FOR THE TWO NEW GATEWAYS. Every value comes from
+    `vars_generated.xml` at container start:
 
       voipms_gateway_username / voipms_gateway_password / voipms_sip_pop
-      voipms_gateway_register / voipms_ip_1..4
+      voipms_gateway_register / voipms_ip_1..4 / voipms_sip_port
       telnyx_gateway_username / telnyx_gateway_password / telnyx_sip_proxy
-      telnyx_gateway_register / telnyx_ip_1..4
+      telnyx_gateway_register / telnyx_ip_1..4 / telnyx_sip_port
 
-    `vars_generated.xml` is included BEFORE this file, so defining any of them here
-    would blank the real value — see rule 1 at the top of this file. Only the
-    never-generated fallbacks live here.
+    This comment used to sit above two `<X-PRE-PROCESS cmd="set">` lines that defined
+    `voipms_sip_pop=voip.ms` and `telnyx_sip_proxy=sip.telnyx.com` "as fallbacks".
+    That was rule 1 of this file being violated by the very comment describing it:
+    `vars_generated.xml` is included FIRST, so a later definition here WINS. The
+    rendered `voipms_sip_pop=amsterdam.voip.ms` was therefore overwritten with
+    `voip.ms`, which is not a SIP POP at all — it resolves to the website's CDN edge
+    (172.64.151.154), so the REGISTER went to a web server and the trunk stayed in
+    `TRYING` forever. Telnyx was unaffected only because its fallback happened to
+    equal the correct value.
+
+    The entrypoint supplies defaults for both variables when they are unset, so
+    nothing needs a fallback here.
   -->
-  <X-PRE-PROCESS cmd="set" data="voipms_sip_pop=voip.ms"/>
-  <X-PRE-PROCESS cmd="set" data="telnyx_sip_proxy=sip.telnyx.com"/>
 
   <!-- ============================= Media ============================= -->
   <!-- The RTP window. Kept identical to the firewall matrix, the container's exposed range and

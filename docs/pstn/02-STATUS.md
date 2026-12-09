@@ -17,35 +17,36 @@ live and verified**: two new carrier profiles, two independent gateways, the Tel
 trunk is **registered against sip.telnyx.com**, the bridge agent is running and
 reporting all three gateways, and the browser SIP profile is unchanged and shared.
 
-**No real PSTN call has been placed through either carrier**, for two reasons that are
-not code defects:
+**No real PSTN call has been placed through either carrier**, and after finishing the
+provider-side configuration the reason is now account provisioning, not credentials:
 
-1. **VoIP.ms** — the REST API credentials are correct, but the account has not
-   allow-listed the caller's IP (`ip_not_enabled`), and the SIP subaccount credentials
-   are not in the environment. Without them the gateway cannot register.
-2. **Telnyx** — the account has **zero phone numbers**. Without a number there is no
-   caller ID to present and no inbound DID to receive.
+1. **VoIP.ms** — the REST API authenticates (`getBalance` → `success`) and the gateway is
+   **REGED** on `amsterdam.voip.ms`. But the account has **no DIDs** (`getDIDsInfo` →
+   `no_did`) and a **zero balance** (`current_balance: 0.000000`). Nothing to call from,
+   nothing to call in on, and no funds to bill against.
+2. **Telnyx** — the trunk is **REGED** with an outbound voice profile assigned, but the
+   account has **zero phone numbers**, so there is no caller ID it owns and no inbound DID.
 
-Neither was worked around by buying a number or by guessing credentials.
+Both are purchases. Nothing here buys numbers or adds funds.
 
 ---
 
 ## 2. What is live and verified in production
 
-| Check                   | Result                                                                                                                                       | Kind |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| FreeSWITCH profiles     | `external`, `voipms_carrier` (:5062), `telnyx_carrier` (:5064), `internal` all `RUNNING`                                                     | live |
-| `telnyx_gateway`        | `State REGED`, `Status UP`, `PingState 1/1/1` against `sip.telnyx.com`                                                                       | live |
-| `voipms_gateway`        | `State NOREG` — correct: no credentials configured yet, and `register=false` so it does not retry                                            | live |
-| `bulkvs` gateway        | `NOREG` (IP-authenticated trunk, its normal state) — **unchanged**                                                                           | live |
-| Dialplan contexts       | `voipms-carrier`, `telnyx-carrier`, `softphone-internal`, `softphone-carrier` all present                                                    | live |
-| `mod_xml_curl` bindings | `dialplan_pstn` then `dialplan`, both loaded                                                                                                 | live |
-| fs-agent                | container up, ESL authenticated, subscribed, 58 unit tests pass                                                                              | live |
-| Bridge status           | `version 1.11.4-release+git~…`, `gateways {bulkvs: NOREG, telnyx_gateway: REGED, voipms_gateway: NOREG}`, `registrations 0`, `activeCalls 0` | live |
-| Telnyx SIP connection   | credential connection “Forward Only” active, SIP user `pstnfs01` set, **outbound voice profile assigned** (`connections_count` 1)            | live |
-| Telnyx API              | key authenticates, balance $10.00 USD, 0 numbers, 0 messaging profiles                                                                       | live |
-| VoIP.ms API             | `invalid_credentials` before the email was known; `ip_not_enabled` with the real email ⇒ credentials valid, IP blocked                       | live |
-| Database migration      | `20261209120000_pstn_voipms_telnyx` applied to the production schema                                                                         | live |
+| Check                   | Result                                                                                                                                         | Kind |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| FreeSWITCH profiles     | `external`, `voipms_carrier` (:5062), `telnyx_carrier` (:5064), `internal` all `RUNNING`                                                       | live |
+| `telnyx_gateway`        | `State REGED`, `Status UP`, `PingState 1/1/1` against `sip.telnyx.com`                                                                         | live |
+| `voipms_gateway`        | **`State REGED`, `Status UP`, `PingState 1/1/1`** against `amsterdam.voip.ms`, user `544413_alkheder`                                          | live |
+| `bulkvs` gateway        | `NOREG` (IP-authenticated trunk, its normal state) — **unchanged**                                                                             | live |
+| Dialplan contexts       | `voipms-carrier`, `telnyx-carrier`, `softphone-internal`, `softphone-carrier` all present                                                      | live |
+| `mod_xml_curl` bindings | `dialplan_pstn` then `dialplan`, both loaded                                                                                                   | live |
+| fs-agent                | container up, ESL authenticated, subscribed, 58 unit tests pass                                                                                | live |
+| Bridge status           | `version 1.11.4-release+git~...`, `gateways {bulkvs: NOREG, telnyx_gateway: REGED, voipms_gateway: REGED}`, `registrations 0`, `activeCalls 0` | live |
+| Telnyx SIP connection   | credential connection “Forward Only” active, SIP user `pstnfs01` set, **outbound voice profile assigned** (`connections_count` 1)              | live |
+| Telnyx API              | key authenticates, balance $10.00 USD, 0 numbers, 0 messaging profiles                                                                         | live |
+| VoIP.ms API             | **authenticating**: `getBalance` -> `success`, balance **0.000000**; `getDIDsInfo` -> **`no_did`** ("There are no DIDs")                       | live |
+| Database migration      | `20261209120000_pstn_voipms_telnyx` applied to the production schema                                                                           | live |
 
 ---
 
@@ -89,39 +90,44 @@ have caught, because the paths had never run against a real switch:
    Both fixed and pinned in `esl-parse.ts` against the literal text the live switch
    printed.
 
-These fixes also correct the **existing BulkVS platform**, which was depending on the
-same code. That is a behaviour change to BulkVS in the sense that its call-control
-commands and status panel now work; it is not a change to its configuration, routing,
-credentials or data.
+5. **`vars.xml` overrode the generated VoIP.ms POP.** Two `<X-PRE-PROCESS cmd="set">`
+   lines, described in their own comment as harmless fallbacks, redefined
+   `voipms_sip_pop=voip.ms` and `telnyx_sip_proxy=sip.telnyx.com`. `vars_generated.xml`
+   is included _first_, so the later definition wins: the rendered
+   `amsterdam.voip.ms` became `voip.ms`, which is not a SIP POP but the website's
+   Cloudflare edge (`172.64.151.154`), and the VoIP.ms trunk sat in `TRYING` forever.
+   Removed. Telnyx was unaffected only because its fallback happened to equal the correct
+   value. Found by reading `sofia status gateway` on the live switch; no test could see it.
+   These fixes also correct the **existing BulkVS platform**, which was depending on the
+   same code. That is a behaviour change to BulkVS in the sense that its call-control
+   commands and status panel now work; it is not a change to its configuration, routing,
+   credentials or data.
 
 ---
 
 ## 5. Requires manual action
 
-### A. VoIP.ms API (blocks DID inventory + SMS)
+### A. VoIP.ms account provisioning (blocks every VoIP.ms call) — NOT code
 
-1. Portal → **Main Menu → SOAP and REST/JSON API**: confirm API access is enabled and
-   the API password matches `VOIP_MS_API_PASSWORD`.
-2. Add the API's egress address to the allow-list. The address is printed on
-   `GET /api/voipms/diagnostics` (it calls `getIP`), or run it by hand:
-   `https://voip.ms/api/v1/rest.php?api_username=<email>&api_password=<pw>&method=getIP`
-3. Set `VOIP_MS_API_USERNAME` (the account email) on the API. Until then the health
-   check says exactly that.
+The API and the trunk are both live now (`getBalance` succeeds, `voipms_gateway` is
+`REGED` on `amsterdam.voip.ms`). What the account does **not** have:
 
-### B. VoIP.ms SIP subaccount (blocks the voice path)
+- **no DIDs** — `getDIDsInfo` answers `{"status":"no_did","message":"There are no DIDs"}`,
+  so there is no number to present as caller ID and none to receive on;
+- **a zero balance** — `getBalance` → `current_balance: "0.000000"`, so even an outbound
+  call would be refused by the carrier.
 
-Needed on the FreeSWITCH host, in `/opt/softphone/infra/compose/.env`:
+Both are purchases. This work does not buy numbers or add funds, so the remaining step
+is an operator action in the VoIP.ms portal: add credit and order at least one DID, then
+press **Sync numbers** on `/voipms/numbers`.
 
-```
-VOIPMS_SIP_USERNAME=544413_alkheder
-VOIPMS_SIP_PASSWORD=<the subaccount password>
-VOIPMS_SIP_POP=<the POP the DIDs are registered on>
-```
+The subaccount is already correct for FreeSWITCH: id 867983, password authentication,
+codecs `ulaw;g729`, `lock_international=1`, and the gateway registers with it.
 
-Then `docker compose up -d --force-recreate freeswitch` and confirm
-`fs_cli -x "sofia status gateway voipms_gateway"` reports `REGED`.
-Choose a subaccount whose **device type** is a PBX/SIP device, and make sure the DID's
-routing points at that subaccount at the same POP.
+### B. VoIP.ms DID routing (after a DID exists)
+
+Point the new DID's routing at subaccount `544413_alkheder` at `amsterdam.voip.ms` (the
+POP the gateway registers to). No other subaccount was modified.
 
 ### C. Telnyx numbers (blocks every PSTN call)
 

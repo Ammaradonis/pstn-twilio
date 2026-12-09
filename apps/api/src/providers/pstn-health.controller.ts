@@ -55,10 +55,22 @@ export class PstnHealthController {
     return { status: ok ? 'ok' : 'degraded', checks };
   }
 
+  /**
+   * `missing` lists the NAMES of unset variables and nothing else.
+   *
+   * It exists because "not_configured" is not actionable: an operator who believes
+   * they already set a secret needs to know which name this process is actually
+   * looking for. A variable name is not a secret, and no value, prefix or length is
+   * ever returned here — that detail lives behind JWT at
+   * `/api/{provider}/diagnostics`.
+   */
   @Get('voipms')
   voipms(): { status: string; checks: Record<string, string> } {
-    const configured =
-      this.config.voipmsApiUsername !== null && this.config.voipmsApiPassword !== null;
+    const missing = [
+      this.config.voipmsApiUsername === null ? 'VOIP_MS_API_USERNAME' : null,
+      this.config.voipmsApiPassword === null ? 'VOIP_MS_API_PASSWORD' : null,
+    ].filter((name): name is string => name !== null);
+    const configured = missing.length === 0;
     return {
       status: !this.config.enabled('VOIPMS') ? 'disabled' : configured ? 'ok' : 'not_configured',
       checks: {
@@ -66,13 +78,15 @@ export class PstnHealthController {
         api: configured ? 'configured' : 'not_configured',
         gateway: gatewayFor('VOIPMS'),
         webhook: this.config.voipmsWebhookSecret ? 'configured' : 'not_configured',
+        ...(missing.length > 0 ? { missing: missing.join(',') } : {}),
       },
     };
   }
 
   @Get('telnyx')
   telnyx(): { status: string; checks: Record<string, string> } {
-    const configured = this.config.telnyxApiKey !== null;
+    const missing = this.config.telnyxApiKey === null ? ['TELNYX_API_KEY'] : [];
+    const configured = missing.length === 0;
     return {
       status: !this.config.enabled('TELNYX') ? 'disabled' : configured ? 'ok' : 'not_configured',
       checks: {
@@ -80,6 +94,7 @@ export class PstnHealthController {
         api: configured ? 'configured' : 'not_configured',
         gateway: gatewayFor('TELNYX'),
         webhook: this.config.telnyxWebhookPublicKey ? 'configured' : 'not_configured',
+        ...(missing.length > 0 ? { missing: missing.join(',') } : {}),
       },
     };
   }
