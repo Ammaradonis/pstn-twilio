@@ -83,3 +83,56 @@ the ports being open is not by itself a trust decision.
 
 Both answer `401` when the signature/secret does not verify, and `200` on a duplicate
 delivery (idempotent by the provider's own id).
+
+---
+
+## 5. Where the carrier portals' API actually runs
+
+`pstn-twilio-api` (behind `api.bestsoftphone.site`) lives in a Fly organisation the
+operator's Fly account cannot see: `LATEST_FLY_API_TOKEN` is a deploy token scoped to
+`goftheweek`, whose only app is `pstn-signalwire-api`. Its secrets therefore cannot be
+managed from here, which is why the carrier keys never arrived.
+
+Instead of repointing `api.bestsoftphone.site` (which would put Twilio, SignalWire and
+BulkVS at risk), the two carrier portals get their own deployment:
+
+| | |
+| --- | --- |
+| Fly app | `pstn-providers-api` (`goftheweek`, `iad`, 1 machine) |
+| Config | `deploy/pstn-providers.toml` |
+| Hostname | `https://pstn-api.bestsoftphone.site` (Fly Let's Encrypt cert, Cloudflare CNAME, DNS-only) |
+| Serves | `/api/voipms/*`, `/api/telnyx/*`, `/webhooks/{voipms,telnyx}/*` |
+| Web client | `apps/web/src/pstn/lib/pstn-api.ts`, origin `VITE_PSTN_API_BASE_URL` |
+| Secrets imported | 44, least privilege — see the commit message of `787cd63` |
+
+Both processes share one Postgres schema and one Redis, so the call ledger, the
+credential table and the bridge's event stream are common. The FreeSWITCH
+`mod_xml_curl` bindings still point at `api.bestsoftphone.site`, which continues to
+serve the directory and dialplan — that path needs no carrier key.
+
+Deploy/rollback:
+
+```bash
+flyctl deploy . -c deploy/pstn-providers.toml --dockerfile deploy/api.Dockerfile --remote-only
+flyctl apps destroy pstn-providers-api      # rollback; also remove the CNAME
+```
+
+## 6. VoIP.ms API allow-list — the one remaining manual step
+
+VoIP.ms refuses API calls from an address it does not know, and the allow-list is
+portal-only (there is no API to change it). The deployment currently asks for:
+
+```
+152.233.97.155
+```
+
+Add it at **Main Menu → SOAP and REST/JSON API**, then press *Sync numbers*. The
+diagnostics page prints whatever address it is being refused from, so this is
+self-service after any change.
+
+**Note on stability:** that address is Fly's shared egress and can change, which would
+silently break the API again. For a durable fix, allocate a dedicated egress IP for
+`pstn-providers-api` (or relay VoIP.ms calls through the FreeSWITCH host, whose address
+is static at `2.31.210.157`), and allow-list that instead.
+
+Telnyx needs no allow-list and authenticates from this deployment today.

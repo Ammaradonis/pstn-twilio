@@ -48,6 +48,9 @@ Both are purchases. Nothing here buys numbers or adds funds.
 | VoIP.ms API                       | **authenticating**: `getBalance` -> `success`, balance **0.000000**; `getDIDsInfo` -> **`no_did`** ("There are no DIDs")                                           | live |
 | Browser SIP registration (portal) | **`show registrations` on the switch: `sp_UZUJKUKV27RGSY3TSPEQ`, realm `softphone.internal`, contact over `transport=wss`** from a real Chromium running `/voipms` | live |
 | Portal UI (authenticated)         | `/voipms/diagnostics` rendered with the real checks; header showed **Registered**; 0 console errors                                                                | live |
+| Carrier API deployment | **`pstn-providers-api`** (`goftheweek`, 1 machine) at `https://pstn-api.bestsoftphone.site`, Let's Encrypt cert active; the two portals talk only to it | live |
+| Telnyx API from that deployment | **authenticated**: "Telnyx accepted the API key (available credit 9.91 USD)"; `POST /api/telnyx/numbers/sync` ran for real, `discovered: 0` | live |
+| VoIP.ms API from that deployment | credentials accepted, **IP not allow-listed**: diagnostics name `152.233.97.155` and the portal page to add it; `sync` returns `skipped: true` with that exact reason | live |
 | Database migration                | `20261209120000_pstn_voipms_telnyx` applied to the production schema                                                                                               | live |
 
 ---
