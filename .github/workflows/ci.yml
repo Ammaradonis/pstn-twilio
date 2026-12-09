@@ -83,10 +83,15 @@ jobs:
         run: |
           # Everything the API image is built from (see deploy/api.Dockerfile).
           api='^(apps/api/|packages/shared/|patches/|deploy/fly\.toml$|deploy/api\.Dockerfile$|\.dockerignore$|apps/web/package\.json$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.npmrc$|tsconfig(\.base)?\.json$)'
+          # The independent SignalWire platform's own code (its own Fly app, deployed by hand
+          # from deploy/signalwire). This API never imports it, so a push that changes only
+          # these paths must not rebuild and restart the Twilio API. The shared Prisma schema
+          # and migrations are NOT listed: both apps run on them.
+          signalwire_only='^(apps/api/src/signalwire/|apps/api/src/signalwire-(main|app\.module)\.ts$|apps/api/nest-cli\.signalwire\.json$|apps/api/webpack\.signalwire\.config\.js$|packages/shared/src/signalwire/)'
           # Manual runs, and pushes whose base isn't known, always deploy.
           if [ "$EVENT" = workflow_dispatch ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             deploy=true
-          elif git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -qE "$api"; then
+          elif git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -vE "$signalwire_only" | grep -qE "$api"; then
             deploy=true
           else
             deploy=false
