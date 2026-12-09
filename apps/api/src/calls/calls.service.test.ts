@@ -488,6 +488,88 @@ describe('CallsService.hangup', () => {
   });
 });
 
+describe('CallsService.recordAudioReport', () => {
+  const audio = {
+    seconds: 36,
+    micLevel: 0.12,
+    remoteLevel: 0.09,
+    micActiveSeconds: 30,
+    remoteActiveSeconds: 28,
+    mosAverage: 4.3,
+    mosMin: 4.1,
+    packetLossPct: 0.2,
+    packetsReceived: 1800,
+    packetsLost: 3,
+    jitterMsAverage: 4,
+    rttMsAverage: 40,
+    codec: 'opus',
+    edge: 'frankfurt',
+    warnings: [],
+  };
+  const OWN = 'CA' + '1'.repeat(32);
+  const PARENT = 'CA' + '2'.repeat(32);
+
+  function prismaWith(call: unknown, owner = 'u1') {
+    return {
+      phoneNumber: { findUnique: vi.fn().mockResolvedValue({ id: 'pn1', userId: owner }) },
+      call: { findFirst: vi.fn().mockResolvedValue(call) },
+    };
+  }
+
+  it('files the report under the call it measured, as an audit entry (levels only)', async () => {
+    const prisma = prismaWith({ id: 'c1', phoneNumberId: 'pn1', twilioCallSid: OWN });
+    const { service, audit } = buildService({ prisma });
+    await expect(
+      service.recordAudioReport({ userId: 'u1', role: UserRole.OPERATOR }, { callSid: OWN, audio }),
+    ).resolves.toEqual({ recorded: true, callId: 'c1' });
+    expect(prisma.call.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { twilioCallSid: { in: [OWN] } } }),
+    );
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'call.audio_report',
+        entityType: 'Call',
+        entityId: 'c1',
+        metadata: { callSid: OWN, ...audio },
+      }),
+    );
+  });
+
+  it("finds an answered incoming call by the caller's leg (the browser's parent)", async () => {
+    const prisma = prismaWith({ id: 'c2', phoneNumberId: 'pn1', twilioCallSid: PARENT });
+    const { service } = buildService({ prisma });
+    await service.recordAudioReport(
+      { userId: 'u1', role: UserRole.OPERATOR },
+      { callSid: OWN, parentCallSid: PARENT, audio },
+    );
+    expect(prisma.call.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { twilioCallSid: { in: [OWN, PARENT] } } }),
+    );
+  });
+
+  it("refuses an unknown call and someone else's call, and records nothing", async () => {
+    const unknown = buildService({ prisma: prismaWith(null) });
+    await expect(
+      unknown.service.recordAudioReport(
+        { userId: 'u1', role: UserRole.OPERATOR },
+        { callSid: OWN, audio },
+      ),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(unknown.audit.log).not.toHaveBeenCalled();
+
+    const foreign = buildService({
+      prisma: prismaWith({ id: 'c3', phoneNumberId: 'pn1', twilioCallSid: OWN }, 'someone-else'),
+    });
+    await expect(
+      foreign.service.recordAudioReport(
+        { userId: 'u1', role: UserRole.OPERATOR },
+        { callSid: OWN, audio },
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(foreign.audit.log).not.toHaveBeenCalled();
+  });
+});
+
 describe('CallsService.getRecordingMedia', () => {
   const baseCall = {
     id: 'c1',

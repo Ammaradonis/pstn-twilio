@@ -1,4 +1,4 @@
-import type { CallDto, OutboundCallPreparationDto } from '@pstn-twilio/shared';
+import type { CallAudioSummaryDto, CallDto, OutboundCallPreparationDto } from '@pstn-twilio/shared';
 import { useCallback, useEffect, useState } from 'react';
 
 import { api } from '../lib/api-client';
@@ -98,7 +98,13 @@ export interface CallQuality {
   codec: string | null;
   // Where the call's audio enters Twilio's network, e.g. 'frankfurt'.
   edge: string | null;
+  // Audio level over the last second, 0-1: your microphone, and the other side.
+  micLevel?: number | null;
+  remoteLevel?: number | null;
 }
+
+/** A finished call's audio report (levels only, never audio); see CallAudioSummaryDto. */
+export type CallAudioSummary = CallAudioSummaryDto;
 
 type RtcSample = {
   rtt?: unknown;
@@ -106,7 +112,91 @@ type RtcSample = {
   packetsLostFraction?: unknown;
   mos?: unknown;
   codecName?: unknown;
+  // 0-32767, as the SDK reports them.
+  audioInputLevel?: unknown;
+  audioOutputLevel?: unknown;
+  totals?: { packetsReceived?: unknown; packetsLost?: unknown; packetsLostFraction?: unknown };
 };
+
+// The SDK's audio levels run 0-32767; above 1 % of full scale counts as sound.
+const AUDIO_LEVEL_FULL_SCALE = 32767;
+const AUDIO_ACTIVE_LEVEL = 0.01;
+
+function audioLevel(value: unknown): number | null {
+  const raw = finiteOrNull(value);
+  return raw === null ? null : Math.min(1, Math.max(0, raw / AUDIO_LEVEL_FULL_SCALE));
+}
+
+function average(values: number[]): number | null {
+  return values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : null;
+}
+
+function rounded(value: number | null, digits: number): number | null {
+  if (value === null) return null;
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+/** Collects one call's samples; `summary()` is what the page shows and the API stores. */
+export function createCallAudioAccumulator(edge: () => string | null) {
+  const mic: number[] = [];
+  const remote: number[] = [];
+  const mos: number[] = [];
+  const jitter: number[] = [];
+  const rtt: number[] = [];
+  const warnings = new Set<string>();
+  let seconds = 0;
+  let codec: string | null = null;
+  let totals: RtcSample['totals'] | null = null;
+  return {
+    add(sample: RtcSample) {
+      seconds += 1;
+      const micLevel = audioLevel(sample.audioInputLevel);
+      const remoteLevel = audioLevel(sample.audioOutputLevel);
+      if (micLevel !== null) mic.push(micLevel);
+      if (remoteLevel !== null) remote.push(remoteLevel);
+      const m = finiteOrNull(sample.mos);
+      if (m !== null) mos.push(m);
+      const j = finiteOrNull(sample.jitter);
+      if (j !== null) jitter.push(j);
+      const r = finiteOrNull(sample.rtt);
+      if (r !== null) rtt.push(r);
+      if (typeof sample.codecName === 'string') codec = sample.codecName;
+      if (sample.totals) totals = sample.totals;
+    },
+    warn(name: string) {
+      warnings.add(name);
+    },
+    summary(): CallAudioSummary | null {
+      if (seconds === 0) return null;
+      const received = finiteOrNull(totals?.packetsReceived);
+      const lost = finiteOrNull(totals?.packetsLost);
+      const fraction = finiteOrNull(totals?.packetsLostFraction);
+      return {
+        seconds,
+        micLevel: rounded(average(mic), 4),
+        remoteLevel: rounded(average(remote), 4),
+        micActiveSeconds: mic.filter((v) => v >= AUDIO_ACTIVE_LEVEL).length,
+        remoteActiveSeconds: remote.filter((v) => v >= AUDIO_ACTIVE_LEVEL).length,
+        mosAverage: rounded(average(mos), 2),
+        mosMin: mos.length ? rounded(Math.min(...mos), 2) : null,
+        packetLossPct:
+          fraction !== null
+            ? rounded(fraction, 2)
+            : received !== null && lost !== null && received + lost > 0
+              ? rounded((lost / (received + lost)) * 100, 2)
+              : null,
+        packetsReceived: received,
+        packetsLost: lost,
+        jitterMsAverage: rounded(average(jitter), 1),
+        rttMsAverage: rounded(average(rtt), 1),
+        codec,
+        edge: edge(),
+        warnings: [...warnings],
+      };
+    },
+  };
+}
 
 export interface MakeCallOptions {
   // Whether Twilio records the call. Left unset, the API records it.
@@ -134,6 +224,8 @@ type VoiceRuntimeState = {
   callQuality: CallQuality | null;
   // Active SDK call-quality warnings, e.g. 'high-rtt' or 'high-packet-loss'.
   qualityWarnings: string[];
+  // The audio report of the call that ended last; cleared when the next call starts.
+  lastCallAudio: CallAudioSummary | null;
   microphoneInputs: Array<{ deviceId: string; label: string }>;
   selectedMicrophoneId: string;
   microphoneBusy: boolean;
@@ -141,7 +233,7 @@ type VoiceRuntimeState = {
   wakeLockHeld: boolean;
 };
 
-interface UseVoiceDevice extends VoiceRuntimeState {
+export interface UseVoiceDevice extends VoiceRuntimeState {
   init: () => Promise<{ identity: string; expiresAt: string } | null>;
   destroy: () => void;
   retryConnection: () => void;
@@ -180,6 +272,7 @@ const INITIAL_RUNTIME_STATE: VoiceRuntimeState = {
   micPermission: 'unknown',
   callQuality: null,
   qualityWarnings: [],
+  lastCallAudio: null,
   microphoneInputs: [],
   selectedMicrophoneId: '',
   microphoneBusy: false,
@@ -1094,6 +1187,25 @@ export function callOutcomeNotice(call: CallDto | null | undefined): string | nu
   }
 }
 
+/**
+ * Sends the audio report to the API, filed under the call: an outbound call is the
+ * browser's own leg; an answered incoming call is filed under the caller's leg (its parent).
+ * Best effort: a report that cannot be delivered changes nothing on the call.
+ */
+async function reportCallAudio(conn: VoiceCall, summary: CallAudioSummary): Promise<void> {
+  const callSid = conn.parameters?.CallSid;
+  if (!callSid) return;
+  try {
+    await api.calls.reportAudio({
+      callSid,
+      parentCallSid: conn.customParameters?.get('parentCallSid') ?? undefined,
+      audio: summary,
+    });
+  } catch {
+    // Kept on the page all the same.
+  }
+}
+
 async function reconcileCallOutcome(
   prepared: OutboundCallPreparationDto,
   sequence: number,
@@ -1160,8 +1272,22 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
     connectionState: 'pending',
     isMuted: Boolean(conn?.isMuted?.()),
     canSendDigits: callCanSendDigits(conn),
+    lastCallAudio: null,
     ...NO_CALL_QUALITY,
   });
+  const audio = createCallAudioAccumulator(() => runtime.device?.edge ?? null);
+  let audioReported = false;
+  // Before any guard: a local hangup drops runtime.call first, and the report must still
+  // be taken once, when the SDK lets the call go.
+  const settleAudio = () => {
+    if (audioReported) return;
+    audioReported = true;
+    const summary = audio.summary();
+    if (!summary) return;
+    // Not over a newer call's state: a "Hang up & next" call may already be up.
+    if (!runtime.call || runtime.call === conn) setRuntimeState({ lastCallAudio: summary });
+    void reportCallAudio(conn, summary);
+  };
 
   conn.on?.('ringing', () => {
     if (runtime.call === conn) setRuntimeState({ connectionState: 'ringing' });
@@ -1169,6 +1295,7 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
   conn.on?.('sample', (sample) => {
     if (runtime.call !== conn) return;
     const s = (sample ?? {}) as RtcSample;
+    audio.add(s);
     setRuntimeState({
       callQuality: {
         rttMs: finiteOrNull(s.rtt),
@@ -1177,10 +1304,13 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
         mos: finiteOrNull(s.mos),
         codec: typeof s.codecName === 'string' ? s.codecName : null,
         edge: runtime.device?.edge ?? null,
+        micLevel: audioLevel(s.audioInputLevel),
+        remoteLevel: audioLevel(s.audioOutputLevel),
       },
     });
   });
   conn.on?.('warning', (name) => {
+    if (typeof name === 'string') audio.warn(name);
     if (runtime.call !== conn || typeof name !== 'string') return;
     if (runtime.state.qualityWarnings.includes(name)) return;
     setRuntimeState({ qualityWarnings: [...runtime.state.qualityWarnings, name] });
@@ -1205,6 +1335,7 @@ function attachCallListeners(conn: VoiceCall, prepared?: OutboundCallPreparation
     // Before the guard: the next call waits for the SDK to let this one go,
     // even when this page already dropped its own reference (hangup).
     markClosed();
+    settleAudio();
     if (runtime.call !== conn) return;
     stopRinging();
     releaseMicrophone();

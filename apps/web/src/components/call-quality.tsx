@@ -1,4 +1,4 @@
-import type { CallQuality } from '../hooks/use-voice-device';
+import type { CallAudioSummary, CallQuality } from '../hooks/use-voice-device';
 
 type Tone = 'good' | 'fair' | 'poor' | 'unknown';
 
@@ -39,6 +39,8 @@ const WARNING_MESSAGES: Record<string, string> = {
   'low-mos': 'Poor call quality on this connection.',
   'constant-audio-input-level':
     'No sound is coming from your microphone. Check the selected microphone and that it is not muted.',
+  'constant-audio-output-level':
+    'No sound is arriving from the other side. They may be muted, or their audio is not reaching you.',
   'low-bytes-sent': 'Your audio stopped sending. Check your connection.',
   'low-bytes-received': "The other side's audio stopped arriving. Check your connection.",
   'ice-connectivity-lost': 'The media connection dropped. Reconnecting…',
@@ -100,6 +102,10 @@ export function CallQualityPanel({
           <span className="text-[11px] uppercase tracking-wide text-slate-500">{route}</span>
         )}
       </div>
+      <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+        <LevelMeter label="Your microphone" level={quality?.micLevel ?? null} />
+        <LevelMeter label="Their audio" level={quality?.remoteLevel ?? null} />
+      </div>
       {messages.length > 0 && (
         <ul className="mt-2 space-y-1" role="alert">
           {messages.map((message) => (
@@ -112,6 +118,73 @@ export function CallQualityPanel({
       <p className="mt-2 text-[11px] text-slate-500">
         On speakers? Headphones stop the other person hearing an echo of their own voice.
       </p>
+    </div>
+  );
+}
+
+/** A live level bar: speech sits around 5–30 % of full scale, silence near 0. */
+function LevelMeter({ label, level }: { label: string; level: number | null }) {
+  // Square root, so quiet speech still moves the bar visibly.
+  const width = level === null ? 0 : Math.round(Math.min(1, Math.sqrt(level) * 1.6) * 100);
+  return (
+    <div className="flex items-center gap-2 text-xs text-slate-600">
+      <span className="w-28 shrink-0">{label}</span>
+      <span
+        className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100"
+        role="meter"
+        aria-label={`${label} level`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={width}
+      >
+        <span
+          className={`block h-full rounded-full ${level !== null && level >= 0.01 ? 'bg-emerald-500' : 'bg-slate-300'}`}
+          style={{ width: `${width}%` }}
+        />
+      </span>
+    </div>
+  );
+}
+
+function share(active: number, total: number): string {
+  return `${active} of ${total} s`;
+}
+
+/**
+ * The finished call's audio, so "they couldn't hear me" can be checked after the fact:
+ * whether each side carried sound, and how the connection held up. Levels only.
+ */
+export function LastCallAudioPanel({ summary }: { summary: CallAudioSummary }) {
+  // A few seconds is not enough to judge silence: ringing and a quick hang-up look the same.
+  const judged = summary.seconds >= 5;
+  const micSilent = judged && summary.micActiveSeconds === 0;
+  const remoteSilent = judged && summary.remoteActiveSeconds === 0;
+  const details = [
+    summary.packetLossPct !== null && `loss ${summary.packetLossPct.toFixed(1)}%`,
+    summary.mosAverage !== null &&
+      `MOS ${summary.mosAverage.toFixed(1)}${summary.mosMin !== null ? ` (lowest ${summary.mosMin.toFixed(1)})` : ''}`,
+    summary.jitterMsAverage !== null && `jitter ${Math.round(summary.jitterMsAverage)} ms`,
+    summary.codec,
+  ].filter(Boolean);
+  return (
+    <div
+      className={`mt-3 rounded border p-3 text-xs ${micSilent || remoteSilent ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-slate-200 text-slate-600'}`}
+      aria-label="Last call audio"
+    >
+      <p className="font-medium text-slate-700">Last call audio</p>
+      <p className="mt-1">
+        Your microphone:{' '}
+        {micSilent
+          ? 'no sound at all — the other person likely heard nothing.'
+          : `sound in ${share(summary.micActiveSeconds, summary.seconds)}.`}
+      </p>
+      <p>
+        Their audio:{' '}
+        {remoteSilent
+          ? 'no sound arrived from their side.'
+          : `sound in ${share(summary.remoteActiveSeconds, summary.seconds)}.`}
+      </p>
+      {details.length > 0 && <p className="mt-1 text-slate-500">{details.join(' · ')}</p>}
     </div>
   );
 }

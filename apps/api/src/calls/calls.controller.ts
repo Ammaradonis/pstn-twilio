@@ -47,6 +47,38 @@ const noteSchema = z.object({
   note: z.string().min(1).max(2000),
 });
 
+const level = z.number().min(0).max(1).nullable();
+const count = z.number().int().min(0).max(100_000_000).nullable();
+const metric = (max: number) => z.number().min(0).max(max).nullable();
+
+/** The browser's audio report for a finished Twilio call: levels only, never audio. */
+const audioReportSchema = z.object({
+  callSid: z.string().regex(/^CA[0-9a-f]{32}$/i),
+  parentCallSid: z
+    .string()
+    .regex(/^CA[0-9a-f]{32}$/i)
+    .optional(),
+  audio: z
+    .object({
+      seconds: z.number().int().min(0).max(86_400),
+      micLevel: level,
+      remoteLevel: level,
+      micActiveSeconds: z.number().int().min(0).max(86_400),
+      remoteActiveSeconds: z.number().int().min(0).max(86_400),
+      mosAverage: metric(5),
+      mosMin: metric(5),
+      packetLossPct: metric(100),
+      packetsReceived: count,
+      packetsLost: count,
+      jitterMsAverage: metric(60_000),
+      rttMsAverage: metric(60_000),
+      codec: z.string().max(32).nullable(),
+      edge: z.string().max(64).nullable(),
+      warnings: z.array(z.string().max(64)).max(32),
+    })
+    .strict(),
+});
+
 type ActorRequest = Request & {
   user: { id: string; email: string; role: UserRole };
 };
@@ -131,6 +163,16 @@ export class CallsController {
     query: z.infer<typeof voicemailListQuerySchema>,
   ) {
     return this.calls.listVoicemail(query);
+  }
+
+  // Static route: registered before any `calls/:callId/…` POST that could shadow it.
+  @Post('calls/audio-report')
+  @HttpCode(201)
+  reportAudio(
+    @Req() req: ActorRequest,
+    @Body(new ZodValidationPipe(audioReportSchema)) body: z.infer<typeof audioReportSchema>,
+  ) {
+    return this.calls.recordAudioReport(actorFromRequest(req), body);
   }
 
   @Post('calls/:callId/hangup')

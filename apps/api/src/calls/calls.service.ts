@@ -10,6 +10,7 @@ import {
 import { CallDirection, CallStatus, PhoneNumber, RecordingStatus, UserRole } from '@prisma/client';
 import {
   normalizeDialablePhoneNumber,
+  type CallAudioReportDto,
   type CallDto,
   type LastDialDto,
   type OutboundCallAnalyticsDto,
@@ -370,6 +371,37 @@ export class CallsService {
     });
 
     return { callId, note, createdAt: new Date().toISOString() };
+  }
+
+  /**
+   * Files the browser's audio report under the call it measured, as an audit entry next to
+   * the call's notes. An outbound call is the browser's own leg; an answered incoming call
+   * is filed under the caller's leg, which the browser knows as its parent.
+   */
+  async recordAudioReport(
+    actor: ActorContext,
+    report: CallAudioReportDto,
+  ): Promise<{ recorded: true; callId: string }> {
+    const sids = [report.callSid, report.parentCallSid].filter((sid): sid is string =>
+      Boolean(sid),
+    );
+    const call = await this.prisma.call.findFirst({
+      where: { twilioCallSid: { in: sids } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!call || !call.phoneNumberId) throw new NotFoundException('Call not found');
+    await this.assertOwnership(actor, call.phoneNumberId);
+
+    await this.audit.log({
+      userId: actor.userId,
+      action: 'call.audio_report',
+      entityType: 'Call',
+      entityId: call.id,
+      ipAddress: actor.ipAddress,
+      userAgent: actor.userAgent,
+      metadata: { callSid: report.callSid, ...report.audio },
+    });
+    return { recorded: true, callId: call.id };
   }
 
   async getRecordingMedia(

@@ -6,6 +6,7 @@ import type {
   StartAiCallInput,
   AuditLogDto,
   AvailableNumberDto,
+  CallAudioReportDto,
   CallDto,
   CallRecordingDto,
   DiagnosticReportDto,
@@ -369,6 +370,13 @@ export const api = {
       request<{ callId: string; note: string; createdAt: string }>(`/calls/${callId}/notes`, {
         method: 'POST',
         body: { note },
+      }),
+    // The browser's audio report for a finished Twilio call (levels only, never audio).
+    reportAudio: (body: CallAudioReportDto) =>
+      request<{ recorded: true; callId: string }>('/calls/audio-report', {
+        method: 'POST',
+        body,
+        timeoutMs: 8_000,
       }),
   },
 

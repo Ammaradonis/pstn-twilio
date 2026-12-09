@@ -105,6 +105,41 @@ export interface LastDialDto {
  * Aggregate outcomes for calls placed from one provisioned number.
  * Values are scoped to the requested rolling time window.
  */
+/**
+ * A finished Twilio call's audio, as the browser measured it from the SDK's once-a-second
+ * samples: levels and how long each side carried sound, never the audio itself.
+ */
+export interface CallAudioSummaryDto {
+  /** Seconds the call was sampled (about one sample a second). */
+  seconds: number;
+  /** Average audio level while sampled, 0-1. */
+  micLevel: number | null;
+  remoteLevel: number | null;
+  /** Seconds in which your microphone / the other side carried sound. */
+  micActiveSeconds: number;
+  remoteActiveSeconds: number;
+  mosAverage: number | null;
+  mosMin: number | null;
+  /** Inbound packet loss over the whole call, percent. */
+  packetLossPct: number | null;
+  packetsReceived: number | null;
+  packetsLost: number | null;
+  jitterMsAverage: number | null;
+  rttMsAverage: number | null;
+  codec: string | null;
+  edge: string | null;
+  /** SDK quality warnings raised during the call, e.g. 'constant-audio-input-level'. */
+  warnings: string[];
+}
+
+export interface CallAudioReportDto {
+  /** The browser's Twilio leg. */
+  callSid: string;
+  /** Incoming calls: the caller's leg, which the call record is filed under. */
+  parentCallSid?: string;
+  audio: CallAudioSummaryDto;
+}
+
 export interface OutboundCallAnalyticsDto {
   windowDays: number;
   since: string;

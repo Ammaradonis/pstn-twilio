@@ -40,7 +40,10 @@ vi.mock('../lib/api-client', () => ({
       deviceConfig: vi.fn(),
       prepareOutbound: vi.fn(),
     },
-    calls: { byOutboundIntent: vi.fn() },
+    calls: {
+      byOutboundIntent: vi.fn(),
+      reportAudio: vi.fn().mockResolvedValue({ recorded: true }),
+    },
     recordings: { startTwilioBackup: vi.fn().mockResolvedValue({}) },
   },
 }));
@@ -1577,6 +1580,8 @@ describe('useVoiceDevice', () => {
       mos: 3.4,
       codec: 'opus',
       edge: 'frankfurt',
+      micLevel: null,
+      remoteLevel: null,
     });
     expect(current!.qualityWarnings).toEqual(['high-rtt', 'high-packet-loss']);
 
@@ -1586,6 +1591,70 @@ describe('useVoiceDevice', () => {
     act(() => handlers.get('disconnect')?.());
     expect(current!.callQuality).toBeNull();
     expect(current!.qualityWarnings).toEqual([]);
+  });
+
+  it('keeps an audio report of the finished call and files it under the call', async () => {
+    render(<Harness onChange={(voice) => (current = voice)} />);
+    await act(async () => {
+      await current!.init();
+      await Promise.resolve();
+    });
+    const device = voiceSdkMock.instances[0];
+    if (!device) throw new Error('Mock Twilio Device was not created');
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    const call = {
+      on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+        handlers.set(event, handler);
+      }),
+      isMuted: vi.fn().mockReturnValue(false),
+      parameters: { CallSid: 'CA0123456789abcdef0123456789abcdef' },
+    };
+    device.connect.mockReturnValue(call);
+    vi.mocked(api.calls.reportAudio).mockClear();
+
+    await act(async () => {
+      await current!.makeCall('pn1', '+1 555-111-1111');
+    });
+    // Six seconds: the microphone carries speech throughout, the far end only for two.
+    act(() => {
+      for (let second = 0; second < 6; second++) {
+        handlers.get('sample')?.({
+          rtt: 40,
+          jitter: 4,
+          mos: 4.3,
+          codecName: 'opus',
+          audioInputLevel: 3277, // 10 % of full scale
+          audioOutputLevel: second < 2 ? 6553 : 0,
+          totals: { packetsReceived: 300 * (second + 1), packetsLost: 3, packetsLostFraction: 0.2 },
+        });
+      }
+      handlers.get('warning')?.('constant-audio-output-level', null);
+    });
+    expect(current!.callQuality?.micLevel).toBeCloseTo(0.1, 3);
+    expect(current!.lastCallAudio).toBeNull();
+
+    await act(async () => {
+      handlers.get('disconnect')?.();
+      await Promise.resolve();
+    });
+
+    expect(current!.lastCallAudio).toMatchObject({
+      seconds: 6,
+      micActiveSeconds: 6,
+      remoteActiveSeconds: 2,
+      micLevel: 0.1,
+      mosAverage: 4.3,
+      packetLossPct: 0.2,
+      packetsReceived: 1800,
+      codec: 'opus',
+      warnings: ['constant-audio-output-level'],
+    });
+    expect(api.calls.reportAudio).toHaveBeenCalledTimes(1);
+    expect(api.calls.reportAudio).toHaveBeenCalledWith({
+      callSid: 'CA0123456789abcdef0123456789abcdef',
+      parentCallSid: undefined,
+      audio: current!.lastCallAudio,
+    });
   });
 
   it('handles Twilio 31401 user media denied error and marks micPermission as denied', async () => {
