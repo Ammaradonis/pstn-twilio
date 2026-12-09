@@ -265,7 +265,16 @@ export interface DialProvider {
   /** Overrides what the live state says to the user, e.g. for a call placed elsewhere. */
   connectionLabels?: Record<string, string>;
   /** Told which statuses the post-call panel holds, e.g. to close a line's own record. */
-  onCallStatuses?: (callId: string, tags: readonly CallStatusTag[], endedAt: string) => void;
+  onCallStatuses?: (call: DialCallOutcome, tags: readonly CallStatusTag[]) => void;
+}
+
+/** What the post-call panel knows about the call whose sheet row it is writing. */
+export interface DialCallOutcome {
+  /** The panel's id, stable for the call's whole life. */
+  id: string;
+  destinationE164: string;
+  /** ISO-8601 hangup time the panel writes into the sheet. */
+  endedAt: string;
 }
 
 export function DialWorkspace({
@@ -764,11 +773,7 @@ export function DialWorkspace({
       const pasted = await navigator.clipboard.readText();
       const normalized = normalizeDialablePhoneNumber(pasted, dialingCountry);
       if (!normalized) {
-        setPageError(
-          nationalFormat
-            ? `Copy one complete phone number in the ${dialingCountry} format, or text containing just one phone number.`
-            : 'Clipboard does not contain a dialable phone number.',
-        );
+        setPageError(countryCopy.pasteError);
         return;
       }
       setDestination(normalized);
@@ -1372,7 +1377,15 @@ export function DialWorkspace({
           sheetTitle={sheetTitle}
           onStatusesChange={
             provider.onCallStatuses
-              ? (tags) => provider.onCallStatuses?.(panel.id, tags, panel.endedAt ?? '')
+              ? (tags) =>
+                  provider.onCallStatuses?.(
+                    {
+                      id: panel.id,
+                      destinationE164: panel.destinationE164,
+                      endedAt: panel.endedAt ?? '',
+                    },
+                    tags,
+                  )
               : undefined
           }
           onUnsavedChange={trackUnsaved}
