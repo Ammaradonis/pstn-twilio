@@ -5,9 +5,10 @@ import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'reac
 import { PstnCallBar, PstnLinkStatus } from './components/call-bar';
 import { providerLabel } from './components/pstn-ui';
 import { usePstnDevice } from './hooks/use-pstn-device';
-import { PstnCallsPage, PstnDialPage, PstnMessagesPage, PstnSettingsPage } from './pages/console';
+import { PstnCallsPage, PstnMessagesPage, PstnSettingsPage } from './pages/console';
 import { PstnNumberDetailPage, PstnNumbersPage } from './pages/numbers';
 import { PstnDashboardPage, PstnDiagnosticsPage } from './pages/overview';
+import { PstnSheetDialPage } from './pages/pstn-sheet-dial';
 
 /**
  * The portal for one carrier.
@@ -44,9 +45,11 @@ export function PstnProviderApp({ provider }: { provider: PstnProvider }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount
   }, [provider]);
 
-  // The dial page has its own, larger call panel.
+  // The dial page has its own call controls for the calls it places; an incoming call
+  // still needs this bar there, for Answer and Decline.
   const onDialPage = /\/dial\/?$/.test(location.pathname);
-  const showsCall = device.call.state !== 'none' && !onDialPage;
+  const showsCall =
+    device.call.state !== 'none' && (!onDialPage || device.call.direction === 'INBOUND');
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -138,28 +141,9 @@ export function PstnProviderApp({ provider }: { provider: PstnProvider }) {
           <Route path="numbers/:numberId" element={<PstnNumberDetailPage provider={provider} />} />
           <Route
             path="numbers/:numberId/dial"
-            element={
-              <PstnDialPage
-                provider={provider}
-                device={{
-                  ...device,
-                  dial: (input) => device.dial(input),
-                }}
-              />
-            }
+            element={<PstnSheetDialPage provider={provider} device={device} />}
           />
-          <Route
-            path="dial"
-            element={
-              <PstnDialPage
-                provider={provider}
-                device={{
-                  ...device,
-                  dial: (input) => device.dial(input),
-                }}
-              />
-            }
-          />
+          <Route path="dial" element={<PstnSheetDialPage provider={provider} device={device} />} />
           <Route path="calls" element={<PstnCallsPage provider={provider} />} />
           <Route path="messages" element={<PstnMessagesPage provider={provider} />} />
           <Route path="settings" element={<PstnSettingsPage provider={provider} />} />

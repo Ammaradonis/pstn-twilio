@@ -4,10 +4,10 @@ import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { CallControls } from './components/call-controls';
 import { releaseSoftphone, useSoftphoneDevice } from './hooks/use-softphone-device';
 import { isCallInProgress } from './lib/dial-readiness';
+import { BulkvsDialPage } from './pages/bulkvs-dial';
 import { CallsPage } from './pages/calls';
 import { DevicesPage } from './pages/devices';
 import { DiagnosticsPage } from './pages/diagnostics';
-import { DialerPage } from './pages/dialer';
 import { RecordingsPage } from './pages/recordings';
 
 /**
@@ -46,9 +46,11 @@ export function SoftphoneApp() {
     return () => window.removeEventListener('beforeunload', warn);
   }, [callLive]);
 
-  // The Dial page has its own, larger call panel.
+  // The Dial page has its own call controls for the calls it places; an incoming call
+  // still needs this bar there, for Answer and Decline.
   const onDialPage = /\/softphone\/dial\/?$/.test(location.pathname);
-  const showsCall = device.call.state !== 'none' && !onDialPage;
+  const showsCall =
+    device.call.state !== 'none' && (!onDialPage || device.call.direction === 'INBOUND');
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -99,7 +101,7 @@ export function SoftphoneApp() {
       <main className="mx-auto max-w-5xl px-4 py-6">
         <Routes>
           <Route index element={<Navigate to="dial" replace />} />
-          <Route path="dial" element={<DialerPage />} />
+          <Route path="dial" element={<BulkvsDialPage />} />
           <Route path="calls" element={<CallsPage />} />
           <Route path="recordings" element={<RecordingsPage />} />
           <Route path="devices" element={<DevicesPage />} />

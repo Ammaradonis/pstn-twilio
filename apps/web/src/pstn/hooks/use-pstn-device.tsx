@@ -588,6 +588,11 @@ export function usePstnDevice(provider: PstnProvider) {
   };
 }
 
+/** The provider's call as it is right now, without waiting for a re-render. */
+export function getPstnCall(provider: PstnProvider): PstnCallSnapshot {
+  return storeFor(provider).snapshot.call;
+}
+
 /** Test seam: drops every store. Not used by the application. */
 export function resetPstnStoresForTests(): void {
   for (const [provider] of stores) reset(provider);

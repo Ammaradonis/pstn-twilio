@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 
 import { useAuthStore } from '../lib/auth-store';
 
@@ -18,9 +18,9 @@ import { SwAdminPage } from './pages/sw-admin';
 import { SwCallsPage } from './pages/sw-calls';
 import { SwContactsPage } from './pages/sw-contacts';
 import { SwDiagnosticsPage } from './pages/sw-diagnostics';
-import { SwDialPage } from './pages/sw-dial';
 import { SwRecordingsPage } from './pages/sw-recordings';
 import { SwSettingsPage } from './pages/sw-settings';
+import { SwSheetDialPage } from './pages/sw-sheet-dial';
 import { SwVoicemailPage } from './pages/sw-voicemail';
 
 /**
@@ -37,6 +37,8 @@ export function SignalwireApp() {
   const error = useSwPhone((state) => state.error);
   const callState = useSwPhone((state) => state.call.state);
   const role = useAuthStore((state) => state.user?.role);
+  const location = useLocation();
+  const onDialPage = /\/signalwire\/dial\/?$/.test(location.pathname);
   const realtime = useSwRealtime(phase === 'ready' || phase === 'blocked');
 
   useEffect(() => {
@@ -113,13 +115,14 @@ export function SignalwireApp() {
               </span>
             </div>
           )}
-        <SwCallBar />
+        {/* The Dial page has its own call controls (SignalWire takes no incoming calls). */}
+        {!onDialPage && <SwCallBar />}
       </div>
 
       <main className="mx-auto max-w-5xl px-4 py-6">
         <Routes>
           <Route index element={<Navigate to="dial" replace />} />
-          <Route path="dial" element={<SwDialPage />} />
+          <Route path="dial" element={<SwSheetDialPage />} />
           <Route path="calls" element={<SwCallsPage />} />
           <Route path="contacts" element={<SwContactsPage />} />
           <Route path="recordings" element={<SwRecordingsPage />} />
