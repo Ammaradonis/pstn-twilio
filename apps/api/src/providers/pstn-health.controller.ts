@@ -33,14 +33,20 @@ export class PstnHealthController {
       wss: this.softphone.registrationReady ? 'configured' : 'not_configured',
       bridge: this.softphone.bridgeReady ? 'configured' : 'not_configured',
     };
-    // Probe the switch through the same read-only path the diagnostics use.
-    const probe = await this.freeSwitch.switchChecks('VOIPMS').catch(() => []);
-    const controlPlane = probe.find((check) => check.name === 'FreeSWITCH control plane');
+    // Probe the switch through the same read-only path the diagnostics use. Each
+    // provider is probed separately because the gateway check is provider-scoped:
+    // asking only about VoIP.ms left the Telnyx gateway permanently "unknown" even
+    // when the switch was reporting it as REGED.
+    const [voipmsChecks, telnyxChecks] = await Promise.all([
+      this.freeSwitch.switchChecks('VOIPMS').catch(() => []),
+      this.freeSwitch.switchChecks('TELNYX').catch(() => []),
+    ]);
+    const controlPlane = voipmsChecks.find((check) => check.name === 'FreeSWITCH control plane');
     checks.controlPlane = controlPlane?.state ?? 'unknown';
     checks.gatewayVoipms =
-      probe.find((check) => check.name.includes('VoIP.ms gateway'))?.state ?? 'unknown';
+      voipmsChecks.find((check) => check.name.includes('gateway'))?.state ?? 'unknown';
     checks.gatewayTelnyx =
-      probe.find((check) => check.name.includes('Telnyx gateway'))?.state ?? 'unknown';
+      telnyxChecks.find((check) => check.name.includes('gateway'))?.state ?? 'unknown';
 
     const ok =
       this.softphone.env.enabled &&
