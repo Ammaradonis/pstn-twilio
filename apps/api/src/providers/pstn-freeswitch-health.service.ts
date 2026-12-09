@@ -81,7 +81,11 @@ export class PstnFreeswitchHealthService {
           ? 'unknown'
           : /^(REGED|UP)/i.test(gatewayState)
             ? 'ok'
-            : /FAILED|DOWN|UNREGED/i.test(gatewayState)
+            : // NOREG is FreeSWITCH's "not registered". For an IP-authenticated
+              // trunk that is normal, but both carriers served by this check are
+              // credential trunks, so NOREG means the trunk is genuinely down and
+              // the UI must say so rather than "unknown".
+              /NOREG|FAILED|DOWN|UNREGED/i.test(gatewayState)
               ? 'gateway_unregistered'
               : 'unknown',
       detail:
