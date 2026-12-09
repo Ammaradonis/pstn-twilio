@@ -9,6 +9,22 @@
  * name + phone + website, so sorting or inserting rows mid-run is safe, and a
  * row that already has an email is never overwritten. Each address found is
  * also pushed to the user's open Dial page (and listed by status() for polling).
+ *
+ * Deepen (mode DEEPEN, a switch on the Dial page) is the address hunt for the
+ * rows the normal pass skips: rows that already have an address. It re-researches
+ * them with the collect-every-address engine and adds what it finds after the
+ * addresses already in the cell. Rows the collect-every-address engine itself
+ * researched (since COLLECT_ALL_SINCE) are skipped: they already got everything
+ * the free sources had. Deepen rows wait behind every other queued row, so a
+ * school with no address at all is always researched first.
+ *
+ * Phone Hunter (mode PHONE, a switch on the Dial page) is the same idea for
+ * numbers. The sheet's phoneNumber column holds the number Google's Business
+ * Profile carries; morePhoneNumbers is where the school's other numbers go (the
+ * front desk, the owner's mobile, a second branch), at most 10 per cell and
+ * comma-separated like the email column. Its rows wait behind the address hunt
+ * and ahead of Deepen: a school nobody can call yet comes before one that only
+ * lacks another address.
  */
 
 import { createHash, randomUUID } from 'crypto';
@@ -19,21 +35,26 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import type {
-  EmailFinderFindDto,
-  EmailFinderJobStatus,
-  EmailFinderStatusDto,
+import {
+  MORE_PHONE_NUMBERS_LIMIT,
+  type EmailFinderFindDto,
+  type EmailFinderJobStatus,
+  type EmailFinderStatusDto,
 } from '@pstn-twilio/shared';
 
+import { backgroundJobsOff } from '../common/background-jobs';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { RedisService } from '../redis/redis.service';
 
+import { EmailSuppressionService } from './email-suppression.service';
 import { cleanProfile } from './school-profile';
 import {
   FINDER_HEADERS,
+  MORE_PHONES_HEADER,
   SheetsService,
   SheetsUnavailableError,
   findColumns,
@@ -45,13 +66,22 @@ import {
 } from './sheets.service';
 import {
   a1,
+  appendAddresses,
+  appendPhones,
+  cleanPhoneE164,
   columnLetter,
   extractEmail,
   extractEmails,
+  extractPhones,
+  fitAddressList,
+  joinPhones,
   joinRecipients,
-  mergeRecipients,
+  limitPhones,
   nationalDigits,
   normalizeHeader,
+  phoneCountry,
+  phoneE164,
+  withoutAddresses,
 } from './sheets.util';
 
 const WORKER_SEEN_KEY = 'email-finder:worker:last-seen';
@@ -61,6 +91,12 @@ const MAX_ATTEMPTS = 3;
 const FLUSH_DELAY_MS = 15_000;
 const FINAL = ['FOUND', 'CONTACT_FORM', 'NOT_FOUND', 'FAILED'];
 const RECENT_FINDS = 5;
+/**
+ * When the worker started collecting every address a school publishes (commit
+ * f74e11d, live on the PC the morning of 2026-11-26). An address-hunt row it
+ * finished since then already holds everything the free sources had.
+ */
+export const COLLECT_ALL_SINCE = new Date('2026-11-26T05:06:11Z');
 
 export interface FinderRowInput {
   title: string;
@@ -71,6 +107,12 @@ export interface FinderRowInput {
   facebook: string;
   instagram: string;
   sharedDomainCount: number;
+  /** Deepen rows: the addresses the cell already had when the row was queued. */
+  knownEmails?: string[];
+  /** Phone Hunter rows: the numbers the row already has, in E.164. */
+  knownPhones?: string[];
+  /** Phone Hunter rows: the country the row's own number belongs to. */
+  country?: 'US' | 'GB';
 }
 
 export interface FinderResult {
@@ -90,6 +132,8 @@ export interface FinderResult {
   enrichment?: Record<string, string> | null;
   /** Profile mode only: what the school publishes about itself (see school-profile.ts). */
   profile?: unknown;
+  /** Phone Hunter only: the numbers found beyond the row's own, best first. */
+  phones?: string[] | null;
 }
 
 /** Details the finder verified for a row's empty cells, by sheet column. */
@@ -107,11 +151,13 @@ const ENRICHMENT_COLUMNS = [
 /**
  * EMAIL hunts addresses; ENRICH hunts the social profile URLs and fills those
  * columns; PROFILE reads what the school publishes about itself (programmes,
- * instructors, the timetable) so the Status cell can be personalised. They are
+ * instructors, the timetable) so the Status cell can be personalised. DEEPEN
+ * hunts more addresses for rows that already have one; PHONE hunts more numbers
+ * for every row and writes them into the morePhoneNumbers column. They are
  * separate jobs so a tab can run them independently, and so one never waits
- * behind another's queue.
+ * behind another's queue (except DEEPEN, which yields to all of them).
  */
-export type FinderMode = 'EMAIL' | 'ENRICH' | 'PROFILE';
+export type FinderMode = 'EMAIL' | 'ENRICH' | 'PROFILE' | 'DEEPEN' | 'PHONE';
 
 /** The sheet columns enrichment mode owns: it overwrites these by design. */
 const SOCIAL_COLUMNS = new Set([
@@ -179,6 +225,7 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
   private readonly starts = new Map<string, Promise<EmailFinderStatusDto>>();
 
   onModuleInit(): void {
+    if (backgroundJobsOff('Email-finder recovery')) return;
     void this.recover();
     this.recoveryTimer = setInterval(() => void this.recover(), 60_000);
     this.recoveryTimer.unref?.();
@@ -203,6 +250,7 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
     private readonly sheets: SheetsService,
     private readonly redis: RedisService,
     private readonly realtime: RealtimeService,
+    @Optional() private readonly suppressions?: EmailSuppressionService,
   ) {}
 
   onModuleDestroy(): void {
@@ -253,6 +301,14 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
     const queued: { fingerprint: string; input: FinderRowInput; rowIndex: number }[] = [];
     let alreadyHadEmail = 0;
     let alreadyComplete = 0;
+    // Deepen: rows the collect-every-address engine already researched.
+    const deepAlready =
+      mode === 'DEEPEN' ? await this.deepFingerprints(userId, spreadsheetId, sheetTitle) : null;
+    let alreadyDeep = 0;
+    let noAddress = 0;
+    // Phone Hunter: rows whose cell is full, and rows with nothing to search by.
+    let phonesFull = 0;
+    let nothingToSearch = 0;
     const seen = new Set<string>();
     const rowIndexByFingerprint = new Map<string, number>();
     const dataRows = rows.slice(1);
@@ -270,6 +326,20 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
         alreadyHadEmail++;
         continue;
       }
+      // Deepen is the opposite: only rows that already have an address, and
+      // not the ones the collect-every-address engine has already been through.
+      const known =
+        mode === 'DEEPEN' && cols.email !== -1 ? extractEmails(text(row[cols.email])) : [];
+      if (mode === 'DEEPEN') {
+        if (known.length === 0) {
+          noAddress++;
+          continue;
+        }
+        if (deepAlready!.has(fingerprint(row, cols))) {
+          alreadyDeep++;
+          continue;
+        }
+      }
       // Enrichment skips a row only when every social column it owns is already
       // filled, which is the one case where it has nothing to add.
       if (mode === 'ENRICH' && socialColumnsFull(row, cols)) {
@@ -285,6 +355,28 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
         alreadyComplete++;
         continue;
       }
+      const phone = text(row[cols.phone]).trim();
+      // The other numbers the row already has: its own number, plus anything
+      // already in morePhoneNumbers (typed by hand or found by an earlier run).
+      // They are what the hunt must not report again, and what fills the cell.
+      const country = phoneCountry(phone);
+      let knownPhones: string[] = [];
+      if (mode === 'PHONE') {
+        const morePhones = cols.morePhones === -1 ? '' : text(row[cols.morePhones]);
+        knownPhones = [...new Set([...extractPhones(phone), ...extractPhones(morePhones)])].map(
+          (digits) => phoneE164(digits, country),
+        );
+        // A cell already at the limit has no room for another number.
+        if (knownPhones.length >= MORE_PHONE_NUMBERS_LIMIT) {
+          phonesFull++;
+          continue;
+        }
+        // Nothing to search with: every query would be a guess with no anchor.
+        if (!website && !facebook && !instagram && !phone && !rowAddress(row, cols)) {
+          nothingToSearch++;
+          continue;
+        }
+      }
       const fp = fingerprint(row, cols);
       if (seen.has(fp)) continue;
       seen.add(fp);
@@ -297,11 +389,13 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
           title,
           website,
           address: rowAddress(row, cols) ?? '',
-          phone: text(row[cols.phone]).trim(),
+          phone,
           category: text(row[cols.category]).trim(),
           facebook,
           instagram,
           sharedDomainCount: domainCountsKey,
+          ...(mode === 'DEEPEN' ? { knownEmails: known } : {}),
+          ...(mode === 'PHONE' ? { knownPhones, country } : {}),
         },
       });
     }
@@ -313,7 +407,11 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       create: { userId, spreadsheetId, sheetTitle, mode },
       update: {},
     });
-    if (job.status === 'DONE') {
+    // Deepen and Phone Hunter are switches: starting one turns it on, whatever
+    // state it was left in (a paused switch would otherwise flip itself back off
+    // the moment it was turned on).
+    const switchMode = mode === 'DEEPEN' || mode === 'PHONE';
+    if (job.status === 'DONE' || (switchMode && job.status !== 'RUNNING')) {
       await this.prisma.emailFinderJob.update({
         where: { id: job.id },
         data: { status: 'RUNNING', finishedAt: null },
@@ -374,16 +472,119 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       });
     }
     await this.redis.client.set(`email-finder:job:${job.id}:had-email`, String(alreadyHadEmail));
+    if (mode === 'DEEPEN') {
+      await this.redis.client.set(
+        `email-finder:job:${job.id}:deepen-skips`,
+        JSON.stringify({ alreadyDeep, noAddress }),
+      );
+    }
+    if (mode === 'PHONE') {
+      await this.redis.client.set(
+        `email-finder:job:${job.id}:phone-skips`,
+        JSON.stringify({ full: phonesFull, nothingToSearch }),
+      );
+    }
     // Both skips are worth a line: "nothing queued" has two very different
     // causes, and the counter that cannot be seen from the tab is the one a
     // confused user asks about.
     this.logger.log(
       `${mode} "${sheetTitle}": queued ${queued.length} row(s); ` +
-        `${alreadyHadEmail} already had an email, ${alreadyComplete} already complete.`,
+        (mode === 'DEEPEN'
+          ? `${alreadyDeep} already researched for every address, ${noAddress} with no address yet.`
+          : mode === 'PHONE'
+            ? `${phonesFull} already at ${MORE_PHONE_NUMBERS_LIMIT} numbers, ${nothingToSearch} with nothing to search by.`
+            : `${alreadyHadEmail} already had an email, ${alreadyComplete} already complete.`),
     );
     this.scheduleFlush(job.id, 100);
     await this.finishIfComplete(job.id);
     return this.status(userId, spreadsheetId, sheetTitle, mode);
+  }
+
+  /**
+   * Fingerprints of the tab's rows the collect-every-address engine finished:
+   * address-hunt rows FOUND with complete research since COLLECT_ALL_SINCE.
+   * (Rows Deepen itself finished are its own job's rows already, so queuing
+   * them again is a no-op.)
+   */
+  private async deepFingerprints(
+    userId: string,
+    spreadsheetId: string,
+    sheetTitle: string,
+  ): Promise<Set<string>> {
+    const rows = await this.prisma.emailFinderRow.findMany({
+      where: {
+        job: { userId, spreadsheetId, sheetTitle, mode: 'EMAIL' },
+        status: 'FOUND',
+        researchComplete: true,
+        updatedAt: { gte: COLLECT_ALL_SINCE },
+      },
+      select: { fingerprint: true },
+    });
+    return new Set(rows.map((r) => r.fingerprint));
+  }
+
+  /** Deepen's own figures for the Dial page switch. */
+  private async deepenStatus(jobId: string) {
+    const [skips, added, waitingBehind] = await Promise.all([
+      this.redis.client.get(`email-finder:job:${jobId}:deepen-skips`).catch(() => null),
+      this.prisma.emailFinderRow.findMany({
+        where: { jobId, status: 'FOUND', email: { not: null } },
+        select: { email: true },
+      }),
+      // Deepen yields to every other queued row (see claim()).
+      this.prisma.emailFinderRow.count({
+        where: { status: 'PENDING', job: { status: 'RUNNING', mode: { not: 'DEEPEN' } } },
+      }),
+    ]);
+    const parsed = (() => {
+      try {
+        return JSON.parse(skips ?? '{}') as { alreadyDeep?: number; noAddress?: number };
+      } catch {
+        return {};
+      }
+    })();
+    return {
+      alreadyDeep: Number(parsed.alreadyDeep ?? 0),
+      noAddress: Number(parsed.noAddress ?? 0),
+      addressesAdded: added.reduce((n, r) => n + extractEmails(r.email).length, 0),
+      waitingBehind,
+    };
+  }
+
+  /** Phone Hunter's own figures for the Dial page switch. */
+  private async phoneStatus(jobId: string) {
+    const [skips, found, waitingBehind] = await Promise.all([
+      this.redis.client.get(`email-finder:job:${jobId}:phone-skips`).catch(() => null),
+      this.prisma.emailFinderRow.findMany({
+        where: { jobId, status: 'FOUND', phones: { not: null } },
+        select: { phones: true },
+      }),
+      // Phone Hunter yields to the address hunt (see claim()).
+      this.prisma.emailFinderRow.count({
+        where: {
+          status: 'PENDING',
+          job: { status: 'RUNNING', mode: { notIn: ['PHONE', 'DEEPEN'] } },
+        },
+      }),
+    ]);
+    const parsed = (() => {
+      try {
+        return JSON.parse(skips ?? '{}') as { full?: number; nothingToSearch?: number };
+      } catch {
+        return {};
+      }
+    })();
+    return {
+      rowsDone: found.length,
+      numbersAdded: found.reduce((n, r) => n + extractPhones(r.phones).length, 0),
+      withoutNewNumbers: await this.prisma.emailFinderRow.count({
+        where: { jobId, status: 'NOT_FOUND' },
+      }),
+      full: Number(parsed.full ?? 0),
+      nothingToSearch: Number(parsed.nothingToSearch ?? 0),
+      cellLimit: MORE_PHONE_NUMBERS_LIMIT,
+      waitingBehind,
+    };
   }
 
   async status(
@@ -426,14 +627,26 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       where: {
         jobId: job.id,
         notes: { not: null },
-        status: { in: ['RETRY', 'FAILED', 'NOT_FOUND'] },
+        // Deepen's NOT_FOUND only means "nothing beyond what's on file": not an
+        // issue. Phone Hunter's means the same for numbers.
+        status: {
+          in:
+            mode === 'DEEPEN' || mode === 'PHONE'
+              ? ['RETRY', 'FAILED']
+              : ['RETRY', 'FAILED', 'NOT_FOUND'],
+        },
       },
       orderBy: { updatedAt: 'desc' },
       take: 5,
       select: { input: true, notes: true },
     });
     const finds = await this.prisma.emailFinderRow.findMany({
-      where: { jobId: job.id, status: 'FOUND', email: { not: null } },
+      // Phone Hunter rows are "found" on numbers, not addresses.
+      where: {
+        jobId: job.id,
+        status: 'FOUND',
+        ...(mode === 'PHONE' ? { phones: { not: null } } : { email: { not: null } }),
+      },
       orderBy: { updatedAt: 'desc' },
       take: RECENT_FINDS,
       select: FIND_FIELDS,
@@ -460,6 +673,8 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       })),
       recentFinds: finds.map((r) => toFind(r, job)),
       withProfile,
+      ...(mode === 'DEEPEN' ? { deepen: await this.deepenStatus(job.id) } : {}),
+      ...(mode === 'PHONE' ? { phones: await this.phoneStatus(job.id) } : {}),
       workerOnline,
       workerLastSeen: lastSeen,
     };
@@ -497,12 +712,32 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       data: { status: 'FAILED', notes: `Gave up after ${MAX_ATTEMPTS} tries.` },
     });
 
+    const take = Math.min(Math.max(max, 1), 20);
+    const order = [{ job: { updatedAt: 'desc' as const } }, { createdAt: 'asc' as const }];
+    // Deepen rows (a second address for a school that has one) and Phone Hunter
+    // rows (more numbers beside the one the sheet has) only fill the places no
+    // other row wants: the address hunt, which reaches a school nobody can email
+    // yet, always comes first. Of the two, numbers go before extra addresses.
     const next = await this.prisma.emailFinderRow.findMany({
-      where: { status: 'PENDING', job: { status: 'RUNNING' } },
-      orderBy: [{ job: { updatedAt: 'desc' } }, { createdAt: 'asc' }],
-      take: Math.min(Math.max(max, 1), 20),
+      where: {
+        status: 'PENDING',
+        job: { status: 'RUNNING', mode: { notIn: ['DEEPEN', 'PHONE'] } },
+      },
+      orderBy: order,
+      take,
       select: { id: true },
     });
+    for (const mode of ['PHONE', 'DEEPEN'] as const) {
+      if (next.length >= take) break;
+      next.push(
+        ...(await this.prisma.emailFinderRow.findMany({
+          where: { status: 'PENDING', job: { status: 'RUNNING', mode } },
+          orderBy: order,
+          take: take - next.length,
+          select: { id: true },
+        })),
+      );
+    }
     if (next.length === 0) return [];
     const claimedAt = new Date();
     const leaseToken = randomUUID();
@@ -519,7 +754,9 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       leaseToken,
       input: r.input as unknown as FinderRowInput,
       // Enrichment rows run Engine.enrich on the worker; the address rows run
-      // Engine.find. The worker decides from this, so it needs no new endpoint.
+      // Engine.find, and Deepen rows Engine.deepen (a worker that predates it
+      // runs Engine.find, which collects every address too). The worker decides
+      // from this, so it needs no new endpoint.
       mode: (r.job?.mode as FinderMode) ?? 'EMAIL',
     }));
   }
@@ -545,10 +782,22 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       });
       if (!row) continue;
       const profile = cleanProfile(r.profile);
+      const mode = (row.job?.mode as FinderMode) ?? 'EMAIL';
+      const phoneHunt = mode === 'PHONE';
+      // A Phone Hunter row's result is numbers, not addresses: the two hunts
+      // share the queue, the lease and the sheet write, not the column.
+      const outcome: {
+        status: FinderResult['status'];
+        email?: string | null;
+        phones?: string[];
+        notes: string | null;
+      } = phoneHunt ? this.phoneOutcome(r, row.input) : this.addressOutcome(r, mode, row.input);
+      const phones = outcome.phones ?? [];
+      const emailCsv = outcome.email ?? null;
       const updated = await this.prisma.emailFinderRow.updateMany({
         where: { id: r.id, status: 'CLAIMED', leaseToken: r.leaseToken },
         data: {
-          status: r.status,
+          status: outcome.status,
           researchComplete: r.researchComplete === true,
           nextAttemptAt:
             r.status === 'RETRY'
@@ -556,15 +805,18 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
               : null,
           // Deferred work has not failed; do not consume crash retry attempts.
           ...(r.status === 'RETRY' ? { attempts: { decrement: 1 } } : {}),
-          // email now holds all addresses comma-separated, best first (up to 2000 chars).
-          email: clip(r.email?.toLowerCase(), 2000),
-          emailType: clip(r.emailType, 32),
-          confidence: r.confidence ?? null,
+          // Every address, comma-separated, best first; whole addresses only
+          // (see addressOutcome). Deepen rows hold only the new ones. Phone
+          // Hunter rows hold no address at all: their numbers go in `phones`.
+          email: emailCsv,
+          ...(phoneHunt ? { phones: joinPhones(phones) } : {}),
+          emailType: phoneHunt ? null : clip(r.emailType, 32),
+          confidence: phoneHunt ? null : (r.confidence ?? null),
           sourceUrl: clip(r.sourceUrl, 1000),
           decisionMaker: clip(r.decisionMaker, 200),
           contactFormUrl: clip(r.contactFormUrl, 1000),
-          notes: clip(r.notes, 1000),
-          method: r.status === 'FOUND' ? clip(r.method, 200) : null,
+          notes: clip(outcome.notes, 1000),
+          method: outcome.status === 'FOUND' ? clip(r.method, 200) : null,
           ...(cleanEnrichment(r.enrichment) ? { enrichment: cleanEnrichment(r.enrichment)! } : {}),
           // A profile is kept until a newer one replaces it; a retry or a
           // "nothing specific on the pages" result must not wipe it.
@@ -575,9 +827,9 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       jobs.add(row.jobId);
       saved++;
       // The primary email is the first address in the comma-separated list.
-      const emailCsv = clip(r.email?.toLowerCase(), 2000);
       const primaryEmail = emailCsv?.split(',')[0]?.trim() ?? null;
-      if (r.status === 'FOUND' && primaryEmail && row.job) {
+      const phoneFind = phoneHunt && outcome.status === 'FOUND' && phones.length > 0;
+      if (row.job && ((outcome.status === 'FOUND' && primaryEmail) || phoneFind)) {
         const find = toFind(
           {
             id: r.id,
@@ -592,11 +844,88 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
           },
           row.job,
         );
+        if (row.job.mode === 'DEEPEN') find.extra = true;
+        if (phoneFind) {
+          find.phones = phones;
+          find.kind = 'phone';
+        }
         this.realtime.emailFinderFound(row.job.userId, { find });
       }
     }
     for (const jobId of jobs) this.scheduleFlush(jobId);
     return { saved };
+  }
+
+  /**
+   * What a result's addresses come to: whole addresses that fit the column
+   * (a cut is noted, never silent), and for Deepen only the addresses the row
+   * didn't already have: none of those makes it NOT_FOUND, not FOUND.
+   */
+  addressOutcome(
+    r: Pick<FinderResult, 'status' | 'email' | 'notes'>,
+    mode: FinderMode | undefined,
+    input: unknown,
+  ): { status: FinderResult['status']; email: string | null; notes: string | null } {
+    let addresses = extractEmails(r.email?.toLowerCase());
+    let status = r.status;
+    const notes: string[] = [];
+    if (mode === 'DEEPEN' && status !== 'RETRY' && status !== 'FAILED') {
+      const known = (input as FinderRowInput | null)?.knownEmails ?? [];
+      addresses = withoutAddresses(addresses, known);
+      status = addresses.length ? 'FOUND' : 'NOT_FOUND';
+      if (!addresses.length) {
+        notes.push(
+          `No address beyond the ${known.length === 1 ? 'one' : known.length} already on file.`,
+        );
+      }
+    }
+    const { kept, dropped } = fitAddressList(addresses);
+    if (dropped.length) {
+      notes.push(`${dropped.length} more address(es) didn't fit: ${dropped.join(', ')}`);
+      this.logger.warn(
+        `Email finder: kept ${kept.length} address(es), ${dropped.length} didn't fit the 2,000-character column.`,
+      );
+    }
+    if (r.notes?.trim()) notes.push(r.notes.trim());
+    return { status, email: joinRecipients(kept), notes: notes.join(' ') || null };
+  }
+
+  /**
+   * What a Phone Hunter result's numbers come to: the ones the row didn't have
+   * yet, in E.164, at most one morePhoneNumbers cell's worth (10). Finding none
+   * is NOT_FOUND, not FOUND: the cell would gain nothing.
+   */
+  phoneOutcome(
+    r: Pick<FinderResult, 'status' | 'phones' | 'notes'>,
+    input: unknown,
+  ): { status: FinderResult['status']; phones: string[]; notes: string | null } {
+    const known = new Set((input as FinderRowInput | null)?.knownPhones ?? []);
+    const notes: string[] = [];
+    let status = r.status;
+    let numbers: string[] = [];
+    if (status !== 'RETRY' && status !== 'FAILED') {
+      for (const raw of r.phones ?? []) {
+        const e164 = cleanPhoneE164(String(raw ?? ''));
+        if (!e164 || known.has(e164) || numbers.includes(e164)) continue;
+        numbers.push(e164);
+      }
+      // The cell holds at most ten, so a longer list is cut rather than dropped.
+      const { kept, dropped } = limitPhones(numbers);
+      numbers = kept;
+      if (dropped.length) {
+        notes.push(
+          `${dropped.length} more number(s) didn't fit the ${MORE_PHONE_NUMBERS_LIMIT}-number cell: ${dropped.join(', ')}`,
+        );
+      }
+      status = numbers.length ? 'FOUND' : 'NOT_FOUND';
+      if (!numbers.length) {
+        notes.push(
+          `No number beyond the ${known.size === 1 ? 'one' : known.size} already on the row.`,
+        );
+      }
+    }
+    if (r.notes?.trim()) notes.push(r.notes.trim());
+    return { status, phones: numbers, notes: notes.join(' ') || null };
   }
 
   // ── Writing results into the sheet ────────────────────────────────────────
@@ -629,8 +958,12 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
     // Profile mode writes no column: its output stays in the row, where the
     // Status-cell push reads it.
     if (job.mode !== 'PROFILE') {
-      const useful = rows.filter(
-        (r) => r.email || r.contactFormUrl || r.decisionMaker || cleanEnrichment(r.enrichment),
+      const useful = rows.filter((r) =>
+        job.mode === 'PHONE'
+          ? Boolean(r.phones)
+          : Boolean(
+              r.email || r.contactFormUrl || r.decisionMaker || cleanEnrichment(r.enrichment),
+            ),
       );
       if (useful.length > 0) await this.writeToSheet(job, useful);
     }
@@ -654,6 +987,8 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       sourceUrl: string | null;
       decisionMaker: string | null;
       contactFormUrl: string | null;
+      /** Phone Hunter rows: the numbers found, comma-separated in E.164. */
+      phones?: string | null;
     }[],
   ): Promise<void> {
     const token = await this.sheets.getAccessToken(job.userId);
@@ -661,30 +996,41 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       (t) => t.title === job.sheetTitle,
     );
     if (!tab) throw new Error(`tab "${job.sheetTitle}" no longer exists`);
+    // Addresses that bounced are never written back into the sheet.
+    const bounced =
+      results.length && this.suppressions
+        ? await this.suppressions.suppressed(job.userId).catch(() => new Set<string>())
+        : new Set<string>();
     const sheetRows = await this.sheets.fetchRows(token, job.spreadsheetId, job.sheetTitle);
     const cols = findColumns((sheetRows[0] ?? []).map(normalizeHeader));
+    // The Phone Hunter owns exactly one column; the address hunt its five.
+    const phoneHunt = job.mode === 'PHONE';
 
-    // Find or place the finder's five columns.
+    // Find or place the columns this job owns.
     const data: { range: string; values: string[][] }[] = [];
     const used: number[] = Object.values(cols).filter((i) => i !== -1);
-    const place = (key: keyof typeof FINDER_HEADERS, current: number): number => {
+    const place = (header: string, current: number): number => {
       if (current !== -1) return current;
       const col = firstEmptyColumn(sheetRows, used);
       used.push(col);
       data.push({
         range: a1(job.sheetTitle, `${columnLetter(col + 1)}1`),
-        values: [[FINDER_HEADERS[key]]],
+        values: [[header]],
       });
       return col;
     };
-    const at = {
-      email: place('email', cols.email),
-      emailType: place('emailType', cols.emailType),
-      emailSource: place('emailSource', cols.emailSource),
-      decisionMaker: place('decisionMaker', cols.decisionMaker),
-      contactForm: place('contactForm', cols.contactForm),
-    };
-    const widest = Math.max(...Object.values(at)) + 1;
+    const at = { email: -1, emailType: -1, emailSource: -1, decisionMaker: -1, contactForm: -1 };
+    let morePhones = -1;
+    if (phoneHunt) {
+      morePhones = place(MORE_PHONES_HEADER, cols.morePhones);
+    } else {
+      at.email = place(FINDER_HEADERS.email, cols.email);
+      at.emailType = place(FINDER_HEADERS.emailType, cols.emailType);
+      at.emailSource = place(FINDER_HEADERS.emailSource, cols.emailSource);
+      at.decisionMaker = place(FINDER_HEADERS.decisionMaker, cols.decisionMaker);
+      at.contactForm = place(FINDER_HEADERS.contactForm, cols.contactForm);
+    }
+    const widest = Math.max(morePhones, ...Object.values(at)) + 1;
     if (widest > tab.columnCount) {
       await this.sheets.appendColumns(
         token,
@@ -721,16 +1067,32 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       for (const i of indexes) {
         // the row was deleted meanwhile
         const row = sheetRows[i] ?? [];
-        // Every address the finder collected goes in the cell. Addresses already
-        // there (typed in, or found earlier) stay first; new ones are added after.
-        const had = extractEmails(text(row[at.email]));
-        if (r.email && had.length === 0) {
-          cell(at.email, i, joinRecipients(extractEmails(r.email)) ?? r.email);
+        if (phoneHunt) {
+          // The numbers go after whatever the cell already holds: a number
+          // typed by hand, or one an earlier run found, is never lost. They are
+          // stored as E.164, which is how `phones` holds them.
+          const current = text(row[morePhones]);
+          const found = String(r.phones ?? '')
+            .split(',')
+            .map((p) => p.trim())
+            .filter(Boolean);
+          const next = appendPhones(current, found);
+          if (next !== current) cell(morePhones, i, next);
+          continue;
+        }
+        // Every address the finder collected goes in the cell. What is already
+        // there (typed-in addresses, and any note next to them) stays as it is;
+        // new addresses are added after it.
+        const current = text(row[at.email]);
+        const had = extractEmails(current);
+        const found = withoutAddresses(extractEmails(r.email), bounced);
+        if (found.length && had.length === 0) {
+          cell(at.email, i, joinRecipients(found)!);
           cell(at.emailType, i, r.emailType ?? '');
           cell(at.emailSource, i, r.sourceUrl ?? '');
-        } else if (r.email) {
-          const merged = mergeRecipients(had, extractEmails(r.email));
-          if (merged.length > had.length) cell(at.email, i, joinRecipients(merged)!);
+        } else if (found.length) {
+          const next = appendAddresses(current, found);
+          if (next !== current) cell(at.email, i, next);
         }
         if (r.decisionMaker && !text(row[at.decisionMaker]).trim())
           cell(at.decisionMaker, i, r.decisionMaker);
@@ -825,6 +1187,7 @@ const FIND_FIELDS = {
   confidence: true,
   method: true,
   sourceUrl: true,
+  phones: true,
   updatedAt: true,
 } as const;
 
@@ -838,10 +1201,16 @@ function toFind(
     confidence: number | null;
     method: string | null;
     sourceUrl: string | null;
+    /** Phone Hunter rows: the numbers found, comma-separated in E.164. */
+    phones?: string | null;
     updatedAt: Date;
   },
   job: { spreadsheetId: string; sheetTitle: string },
 ): EmailFinderFindDto {
+  const phones = String(r.phones ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
   return {
     rowId: r.id,
     jobId: r.jobId,
@@ -854,6 +1223,7 @@ function toFind(
     method: r.method,
     sourceUrl: r.sourceUrl,
     foundAt: r.updatedAt.toISOString(),
+    ...(phones.length ? { phones, kind: 'phone' as const } : {}),
   };
 }
 

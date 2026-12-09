@@ -39,6 +39,7 @@ import {
 } from '@pstn-twilio/shared';
 
 import { AuditService } from '../audit/audit.service';
+import { backgroundJobsOff } from '../common/background-jobs';
 import { mapMessage } from '../messages/messages.mapper';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
@@ -107,6 +108,7 @@ export class SmsCampaignService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    if (backgroundJobsOff('SMS campaign sweep')) return;
     this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
     this.timer.unref?.();
   }

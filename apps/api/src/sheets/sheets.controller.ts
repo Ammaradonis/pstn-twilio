@@ -13,6 +13,13 @@
  *  POST   /api/sheets/follow-ups/:id/sent      contact-form follow-up sent by hand
  *  POST   /api/email-finder/start              queue a tab's rows for the email finder
  *  GET    /api/email-finder/status             progress for a tab
+ *  POST   /api/email-finder/deepen             Deepen on: more addresses for rows that have one
+ *  GET    /api/email-finder/deepen/status      Deepen progress for a tab (off = no job or PAUSED)
+ *  POST   /api/email-finder/phones             Phone Hunter on: more numbers for a tab's rows
+ *  GET    /api/email-finder/phones/status      Phone Hunter progress for a tab (off = no job or PAUSED)
+ *  POST   /api/sheets/more-phone-numbers       give every U.S. Conquest tab its column
+ *  GET    /api/sheets/bounces                  addresses outreach no longer emails
+ *  DELETE /api/sheets/bounces/:address         allow a bounced address again
  *  POST   /api/email-finder/:jobId/{pause|resume|cancel}
  *  POST   /api/email-finder/worker/{claim|results|heartbeat}   (worker token)
  *  POST   /api/sheets/timezone-check           check/learn from U.S. Conquest
@@ -56,6 +63,7 @@ import { ZodValidationPipe } from '../common/zod.pipe';
 
 import { ContactFormService } from './contact-form.service';
 import { EmailFinderService, type FinderMode } from './email-finder.service';
+import { EmailSuppressionService } from './email-suppression.service';
 import { FollowUpRenderer } from './follow-up-renderer.service';
 import { SheetsConfig } from './sheets.config';
 import { SheetsService, SheetsUnavailableError } from './sheets.service';
@@ -80,6 +88,7 @@ export class SheetsController {
   constructor(
     private readonly sheets: SheetsService,
     private readonly renderer: FollowUpRenderer,
+    private readonly bounces: EmailSuppressionService,
   ) {}
 
   @Get('status')
@@ -164,11 +173,36 @@ export class SheetsController {
     return { ok: true };
   }
 
+  /** Addresses that hard-bounced: no outreach email goes to them. */
+  @Get('bounces')
+  listBounces(@Req() req: AuthedRequest) {
+    return this.bounces.list(req.user.id);
+  }
+
+  @Delete('bounces/:address')
+  async allowBounced(@Req() req: AuthedRequest, @Param('address') address: string) {
+    if (!(await this.bounces.remove(req.user.id, address))) {
+      throw new BadRequestException('That address is not on the bounce list.');
+    }
+    return { ok: true };
+  }
+
   @Post('timezone-check')
   @HttpCode(200)
   @Throttle({ short: { limit: 2, ttl: 60_000 } })
   timezoneCheck(@Req() req: AuthedRequest) {
     return userFacing(this.sheets.checkConquest(req.user.id));
+  }
+
+  /**
+   * Give every tab of "U.S. Conquest" the Phone Hunter's `morePhoneNumbers`
+   * column. Idempotent: a tab that has it is reported and left alone.
+   */
+  @Post('more-phone-numbers')
+  @HttpCode(200)
+  @Throttle({ short: { limit: 2, ttl: 60_000 } })
+  morePhoneNumbers(@Req() req: AuthedRequest) {
+    return userFacing(this.sheets.morePhoneNumbersTabs(req.user.id));
   }
 }
 
@@ -214,7 +248,9 @@ function modeFrom(body: TabQuery): FinderMode {
   const mode = String(body.mode ?? '')
     .trim()
     .toUpperCase();
-  return mode === 'ENRICH' || mode === 'PROFILE' ? mode : 'EMAIL';
+  return mode === 'ENRICH' || mode === 'PROFILE' || mode === 'DEEPEN' || mode === 'PHONE'
+    ? mode
+    : 'EMAIL';
 }
 
 function tabFrom(body: TabQuery): { spreadsheetId: string; sheetTitle: string } {
@@ -263,6 +299,24 @@ export class EmailFinderController {
     return userFacing(this.finder.start(req.user.id, spreadsheetId, sheetTitle, 'PROFILE'));
   }
 
+  /**
+   * Deepen on: re-research the tab's rows that already have an address and add
+   * every new address after them. Turning it off is the job's pause.
+   */
+  @Post('deepen')
+  @HttpCode(200)
+  deepen(@Req() req: AuthedRequest, @Body() body: TabQuery) {
+    const { spreadsheetId, sheetTitle } = tabFrom(body);
+    return userFacing(this.finder.start(req.user.id, spreadsheetId, sheetTitle, 'DEEPEN'));
+  }
+
+  /** Deepen progress for the selected tab (same shape as `status`, plus `deepen`). */
+  @Get('deepen/status')
+  deepenStatus(@Req() req: AuthedRequest, @Query() query: TabQuery) {
+    const { spreadsheetId, sheetTitle } = tabFrom(query);
+    return this.finder.status(req.user.id, spreadsheetId, sheetTitle, 'DEEPEN');
+  }
+
   /** Profile progress for the selected tab (same shape as `status`). */
   @Get('profile/status')
   profileStatus(@Req() req: AuthedRequest, @Query() query: TabQuery) {
@@ -281,6 +335,25 @@ export class EmailFinderController {
   enrichStatus(@Req() req: AuthedRequest, @Query() query: TabQuery) {
     const { spreadsheetId, sheetTitle } = tabFrom(query);
     return this.finder.status(req.user.id, spreadsheetId, sheetTitle, 'ENRICH');
+  }
+
+  /**
+   * Phone Hunter on: hunt the numbers each row's school publishes beyond its
+   * phoneNumber cell and write them into the tab's morePhoneNumbers column.
+   * Turning it off is the job's pause. The column is created if the tab has none.
+   */
+  @Post('phones')
+  @HttpCode(200)
+  phoneHunterOn(@Req() req: AuthedRequest, @Body() body: TabQuery) {
+    const { spreadsheetId, sheetTitle } = tabFrom(body);
+    return userFacing(this.finder.start(req.user.id, spreadsheetId, sheetTitle, 'PHONE'));
+  }
+
+  /** Phone Hunter progress for the selected tab (same shape as `status`, plus `phones`). */
+  @Get('phones/status')
+  phoneHunterStatus(@Req() req: AuthedRequest, @Query() query: TabQuery) {
+    const { spreadsheetId, sheetTitle } = tabFrom(query);
+    return this.finder.status(req.user.id, spreadsheetId, sheetTitle, 'PHONE');
   }
 
   @Post(':jobId/pause')
@@ -389,20 +462,30 @@ const publicHttpUrl = z
   .url()
   .refine((v) => /^https?:\/\//i.test(v));
 const oneEmail = z.string().max(254).email();
-// Every address the worker found for a school, best first: "a@x.com, b@y.com"
-// (email_finder_rows.email holds up to 2000 characters). Each comma-separated
-// part must be one valid address; the list is stored de-duplicated.
+/** The valid addresses of a list, in order, each once; anything else is dropped. */
+function validAddresses(list: string): string[] {
+  const parts = list
+    .split(/[,;\s]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  // Valid for zod AND read back whole by extractEmails, which every later step
+  // uses: o'brien@x.com would otherwise come back as brien@x.com.
+  const whole = parts.filter(
+    (p) => oneEmail.safeParse(p).success && extractEmails(p)[0]?.toLowerCase() === p.toLowerCase(),
+  );
+  return extractEmails(whole.join(' '));
+}
+// Every address the worker found for a school, best first: "a@x.com, b@y.com".
+// The list is stored de-duplicated; a part that isn't one valid address is
+// dropped rather than rejecting the result, because a rejected result is
+// researched again from scratch and rejected again, round after round. Its
+// length is not capped here either: the service keeps the whole addresses that
+// fit the 2,000-character column and notes the rest (addressOutcome).
 const emailList = z
   .string()
-  .max(2000)
-  .refine((v) => {
-    const parts = v
-      .split(',')
-      .map((p) => p.trim())
-      .filter(Boolean);
-    return parts.length > 0 && parts.every((p) => oneEmail.safeParse(p).success);
-  }, 'Invalid email')
-  .transform((v) => joinRecipients(extractEmails(v)) ?? v);
+  .max(20_000)
+  .refine((v) => validAddresses(v).length > 0, 'Invalid email')
+  .transform((v) => joinRecipients(validAddresses(v))!);
 export const finderResultsSchema = z.object({
   results: z
     .array(
@@ -424,6 +507,11 @@ export const finderResultsSchema = z.object({
           // Profile mode's facts. Cleaned by cleanProfile in the service, which
           // also decides whether there is anything worth a sentence.
           profile: z.unknown().optional(),
+          // Phone Hunter's numbers, as the worker found them (any common form;
+          // the service stores each as E.164). Kept loose on purpose: a result
+          // rejected here would be researched again from scratch, round after
+          // round, so a malformed number is dropped rather than the result.
+          phones: z.array(z.string().max(40)).max(40).nullish(),
           researchComplete: z.boolean(),
           // Seconds. The worker's phone pause is time arithmetic, so it arrives
           // with a fraction; demanding an integer rejected the whole result
@@ -438,12 +526,12 @@ export const finderResultsSchema = z.object({
             })
             .optional(),
           // Which pass produced this result. Enrichment rows succeed on a social
-          // profile alone and profile rows on facts alone, so those are the cases
-          // where FOUND carries no email.
-          mode: z.enum(['EMAIL', 'ENRICH', 'PROFILE']).optional(),
+          // profile alone, profile rows on facts alone and phone rows on numbers
+          // alone, so those are the cases where FOUND carries no email.
+          mode: z.enum(['EMAIL', 'ENRICH', 'PROFILE', 'DEEPEN', 'PHONE']).optional(),
         })
         .superRefine((r, ctx) => {
-          const factsOnly = r.mode === 'ENRICH' || r.mode === 'PROFILE';
+          const factsOnly = r.mode === 'ENRICH' || r.mode === 'PROFILE' || r.mode === 'PHONE';
           if (r.status === 'FOUND' && !r.email && !factsOnly)
             ctx.addIssue({ code: 'custom', message: 'FOUND requires email' });
           if (r.mode === 'ENRICH' && !r.enrichment && r.status === 'FOUND') {
@@ -456,6 +544,12 @@ export const finderResultsSchema = z.object({
             ctx.addIssue({
               code: 'custom',
               message: 'A profile FOUND needs the facts it found',
+            });
+          }
+          if (r.mode === 'PHONE' && r.status === 'FOUND' && !(r.phones ?? []).length) {
+            ctx.addIssue({
+              code: 'custom',
+              message: 'A phone FOUND needs at least one number',
             });
           }
           if (

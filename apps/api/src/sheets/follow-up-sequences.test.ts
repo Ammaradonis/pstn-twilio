@@ -21,6 +21,7 @@ import {
   websiteDisplay,
   type FollowUpContext,
 } from './follow-up-vars';
+import { GmailBudgetError, NoDeliverableRecipientError } from './gmail.service';
 import { SheetsFollowUpService } from './sheets-follow-up.service';
 
 const SHEETS = { usSheetId: 'us-sheet', ukSheetId: 'uk-sheet' };
@@ -517,6 +518,8 @@ describe('SheetsFollowUpService sequence sweep', () => {
       'owner@school.test',
       'it rang out at 3:28pm on Saturday',
       expect.stringContaining('(667) 220-6726'),
+      // Tagged for the send log, which is the Gmail recipient budget.
+      { source: 'follow-up', refId: 'log1', step: 1 },
     );
     const update = prisma.sheetsPushLog.update.mock.calls.at(-1)![0];
     expect(update.data).toMatchObject({
@@ -564,10 +567,21 @@ describe('SheetsFollowUpService sequence sweep', () => {
     prisma.emailFinderRow.findMany.mockResolvedValue([
       {
         input: { phone: US_CTX.destinationE164, title: 'Guetho Texas BJJ' },
+        status: 'FOUND',
         email: 'owner@school.test, coach@gmail.com',
       },
       // Another school in the tab: not this lead.
-      { input: { phone: '+15125550000', title: 'Other Dojo' }, email: 'x@other.test' },
+      {
+        input: { phone: '+15125550000', title: 'Other Dojo' },
+        status: 'FOUND',
+        email: 'x@other.test',
+      },
+      // Not found yet: nothing to add.
+      {
+        input: { phone: US_CTX.destinationE164, title: 'Guetho Texas BJJ' },
+        status: 'PENDING',
+        email: 'stale@school.test',
+      },
     ]);
     gmail.hasReplyFrom.mockResolvedValue(false);
     await service.sweep(new Date());
@@ -583,6 +597,40 @@ describe('SheetsFollowUpService sequence sweep', () => {
     expect(gmail.send.mock.calls[0]![1]).toBe('owner@school.test, coach@gmail.com');
   });
 
+  it('waits for the recipient budget without using up an attempt', async () => {
+    const log = pushLog({ sequenceStep: 2, emailSentAt: new Date(), emailAttempts: 1 });
+    const { service, prisma, gmail } = sweepService(log);
+    const retryAt = new Date(Date.now() + 6 * 3600_000);
+    gmail.send.mockRejectedValue(new GmailBudgetError('budget used up', retryAt));
+    await service.sweep(new Date());
+    expect(prisma.sheetsPushLog.update.mock.calls.at(-1)![0].data).toEqual({
+      emailStatus: 'PENDING',
+      emailDueAt: retryAt,
+      emailAttempts: 1,
+      emailError: 'budget used up',
+    });
+  });
+
+  it('stops as BOUNCED once every address of the lead bounced', async () => {
+    const log = pushLog({ sequenceStep: 3, emailSentAt: new Date() });
+    const { service, prisma, gmail } = sweepService(log);
+    gmail.send.mockRejectedValue(new NoDeliverableRecipientError(['owner@school.test']));
+    await service.sweep(new Date());
+    expect(prisma.sheetsPushLog.update.mock.calls.at(-1)![0].data).toEqual({
+      emailStatus: 'BOUNCED',
+      emailError: 'Every address bounced before: owner@school.test',
+    });
+  });
+
+  it('reads the finder rows of a tab once per sweep, however many emails go out', async () => {
+    const a = pushLog({ id: 'a', sequenceStep: 2, emailSentAt: new Date() });
+    const b = pushLog({ id: 'b', sequenceStep: 2, emailSentAt: new Date() });
+    const { service, prisma } = sweepService(a);
+    prisma.sheetsPushLog.findMany = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([a, b]);
+    await service.sweep(new Date());
+    expect(prisma.emailFinderRow.findMany).toHaveBeenCalledTimes(1);
+  });
+
   it('finishes the sequence after email 6', async () => {
     const log = pushLog({ sequenceStep: 6, emailSentAt: new Date() });
     const { service, prisma, gmail } = sweepService(log);
@@ -592,6 +640,7 @@ describe('SheetsFollowUpService sequence sweep', () => {
       'owner@school.test',
       'closing the loop on Guetho Texas BJJ',
       expect.any(String),
+      { source: 'follow-up', refId: 'log1', step: 6 },
     );
     expect(prisma.sheetsPushLog.update.mock.calls.at(-1)![0].data).toMatchObject({
       emailStatus: 'SENT',

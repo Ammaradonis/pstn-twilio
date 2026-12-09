@@ -3,6 +3,9 @@ from __future__ import annotations
 import os
 import logging
 import re
+import shutil
+import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from dotenv import dotenv_values
@@ -12,6 +15,48 @@ from .ambient import AmbientSettings, ambient_settings
 WORKER_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = WORKER_DIR.parent.parent
 CACHE_DIR = WORKER_DIR / ".cache"
+TEMP_FALLBACK_DIR = CACHE_DIR / "tmp"
+
+
+def _writable(directory: str) -> bool:
+    probe = Path(directory) / f".email-finder-probe-{os.getpid()}"
+    try:
+        probe.write_bytes(b"")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def ensure_writable_temp(fallback: Path = TEMP_FALLBACK_DIR) -> Path | None:
+    """Give this process, and the browsers and drivers it starts, a temp
+    folder it can write to. Returns the fallback folder when it had to switch.
+
+    Since 2026-12-07 the repo folder carries a low-integrity label, so programs
+    started from the venv run at Low integrity and may not write to %TEMP%.
+    SQLite's VACUUM spills to a temp file there; it failed with "unable to open
+    database file" and the worker crashed on every start for two days.
+    Playwright's driver needs %TEMP% too. The fallback is inside .cache, which
+    the same label leaves writable. Files older than three days are cleared."""
+    current = os.environ.get("TMP") or os.environ.get("TEMP")
+    if current and _writable(current):
+        return None
+    fallback.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - 3 * 86400
+    for entry in fallback.iterdir():
+        try:
+            if entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+        except OSError:
+            pass
+    for name in ("TMP", "TEMP", "TMPDIR", "SQLITE_TMPDIR"):
+        os.environ[name] = str(fallback)
+    tempfile.tempdir = None  # recomputed from TMP on next use
+    return fallback
+
+
+# Where temp files go when %TEMP% isn't writable (None: %TEMP% is fine).
+TEMP_SWITCHED = ensure_writable_temp()
 
 # Process > .env > env.txt. Only parse assignments; never execute this notes file.
 logging.getLogger("dotenv.main").setLevel(logging.ERROR)

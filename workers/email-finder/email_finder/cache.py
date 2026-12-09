@@ -122,7 +122,12 @@ class Cache:
             free = page * self._db.execute("pragma freelist_count").fetchone()[0]
             if vacuum and free > VACUUM_OVER_BYTES:
                 log.info("Compacting the cache (%.1f GB unused)...", free / 1e9)
-                self._db.execute("vacuum")
+                try:
+                    self._db.execute("vacuum")
+                except sqlite3.OperationalError as err:
+                    # Housekeeping: a compaction that can't run must never stop
+                    # the worker (it crash-looped on this from 2026-12-07 to -09).
+                    log.warning("Cache compaction skipped (%s); the cache works as is.", err)
         if gone:
             log.info("Cache maintenance removed %d stale entries.", gone)
 

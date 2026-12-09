@@ -8,6 +8,9 @@
  * poll covers anything missed while the socket was down, and on load the
  * latest find is shown. A card stays until a newer find replaces it, or until
  * it is dismissed.
+ *
+ * A Phone Hunter find shares the card: the numbers it added to a row's
+ * morePhoneNumbers cell, instead of an address.
  */
 
 import {
@@ -52,6 +55,10 @@ export function EmailFinderToasts({ spreadsheetId, sheetTitle, recent }: Props) 
       show(payload.find);
       const { spreadsheetId: id, sheetTitle: title } = payload.find;
       void queryClient.invalidateQueries({ queryKey: ['email-finder', id, title] });
+      if (payload.find.extra)
+        void queryClient.invalidateQueries({ queryKey: ['deepen', id, title] });
+      if (payload.find.kind === 'phone' || payload.find.phones?.length)
+        void queryClient.invalidateQueries({ queryKey: ['phone-hunter', id, title] });
     }
     socket.on(WS_EVENTS.EMAIL_FINDER_FOUND, onFound);
     return () => {
@@ -117,7 +124,7 @@ function FindNotice({
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(find.email);
+      await navigator.clipboard.writeText(phones.length ? phones.join(', ') : find.email);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -125,10 +132,13 @@ function FindNotice({
     }
   }
 
-  const facts = [
-    find.emailType,
-    find.confidence != null ? `${find.confidence}% confidence` : null,
-  ].filter(Boolean);
+  const phones = find.phones ?? [];
+  const phoneFind = phones.length > 0;
+  const facts = phoneFind
+    ? [phones.length === 1 ? '1 new number' : `${phones.length} new numbers`]
+    : [find.emailType, find.confidence != null ? `${find.confidence}% confidence` : null].filter(
+        Boolean,
+      );
 
   return (
     <div
@@ -139,7 +149,8 @@ function FindNotice({
     >
       <div className="flex items-start justify-between gap-3">
         <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
-          Email found ·{' '}
+          {phoneFind ? 'More numbers found' : find.extra ? 'Another address found' : 'Email found'}{' '}
+          ·{' '}
           <span className="font-normal normal-case text-slate-500">
             {ago(find.foundAt, now)}
             {otherTab && ` · tab "${find.sheetTitle}"`}
@@ -162,7 +173,7 @@ function FindNotice({
       </div>
       <div className="mt-1 flex items-center gap-2">
         <p className="min-w-0 select-all break-all font-mono text-[13px] font-semibold">
-          {find.email}
+          {phoneFind ? phones.join(', ') : find.email}
         </p>
         <button
           type="button"

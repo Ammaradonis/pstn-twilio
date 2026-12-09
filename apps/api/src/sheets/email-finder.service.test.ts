@@ -6,6 +6,7 @@ import type { RedisService } from '../redis/redis.service';
 
 import { ContactFormService } from './contact-form.service';
 import {
+  COLLECT_ALL_SINCE,
   EmailFinderService,
   cleanEnrichment,
   fingerprint,
@@ -474,5 +475,290 @@ describe('contact form delivery lease', () => {
     expect(updateMany.mock.calls[0]![0]).toMatchObject({
       where: { emailStatus: 'FORM_SENDING', formLeaseToken: 'lease' },
     });
+  });
+});
+
+describe('Deepen: more addresses for rows that already have one', () => {
+  const header = ['title', 'address', 'email'];
+  const cols = findColumns(header);
+  const rows = [
+    header,
+    ['Tiger Dojo', '1 Main St', 'info@tiger.com (front desk)'],
+    ['Deep Dojo', '2 Main St', 'x@deep.com'],
+    ['Empty Dojo', '3 Main St', ''],
+  ];
+
+  function startHarness(jobStatus: string) {
+    const job = {
+      id: 'deep-job',
+      status: jobStatus,
+      userId: 'u',
+      spreadsheetId: 'ss',
+      sheetTitle: 'Texas',
+      mode: 'DEEPEN',
+    };
+    const prisma = {
+      emailFinderJob: {
+        upsert: vi.fn().mockResolvedValue(job),
+        update: vi.fn().mockResolvedValue({}),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+      emailFinderRow: {
+        findMany: vi
+          .fn()
+          // Rows the collect-every-address engine already finished.
+          .mockResolvedValueOnce([{ fingerprint: fingerprint(rows[2]!, cols) }])
+          // Rows already in the Deepen job.
+          .mockResolvedValueOnce([]),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        createMany: vi.fn().mockResolvedValue({ count: 1 }),
+        count: vi.fn().mockResolvedValue(1),
+      },
+    };
+    const sheets = {
+      getAccessToken: vi.fn().mockResolvedValue('t'),
+      fetchRows: vi.fn().mockResolvedValue(rows),
+      fetchTabs: vi.fn().mockResolvedValue([{ title: 'Texas', sheetId: 1, columnCount: 20 }]),
+      google: vi.fn().mockResolvedValue({}),
+      appendColumns: vi.fn(),
+    };
+    const redis = { client: { set: vi.fn().mockResolvedValue('OK') } };
+    const service = new EmailFinderService(
+      prisma as unknown as PrismaService,
+      sheets as unknown as SheetsService,
+      redis as unknown as RedisService,
+      {} as RealtimeService,
+    );
+    vi.spyOn(service as never, 'scheduleFlush').mockImplementation(() => undefined);
+    vi.spyOn(service, 'status').mockResolvedValue({} as never);
+    return { service, prisma, redis };
+  }
+
+  it('queues only rows with an address the every-address engine has not been through', async () => {
+    const { service, prisma, redis } = startHarness('PAUSED');
+    await service.start('u', 'ss', 'Texas', 'DEEPEN');
+    expect(prisma.emailFinderRow.findMany.mock.calls[0]![0].where).toEqual({
+      job: { userId: 'u', spreadsheetId: 'ss', sheetTitle: 'Texas', mode: 'EMAIL' },
+      status: 'FOUND',
+      researchComplete: true,
+      updatedAt: { gte: COLLECT_ALL_SINCE },
+    });
+    const queued = prisma.emailFinderRow.createMany.mock.calls[0]![0].data as {
+      input: { title: string; knownEmails: string[] };
+    }[];
+    expect(queued.map((q) => q.input.title)).toEqual(['Tiger Dojo']);
+    expect(queued[0]!.input.knownEmails).toEqual(['info@tiger.com']);
+    expect(redis.client.set).toHaveBeenCalledWith(
+      'email-finder:job:deep-job:deepen-skips',
+      JSON.stringify({ alreadyDeep: 1, noAddress: 1 }),
+    );
+  });
+
+  it('turns a paused Deepen job back on when started', async () => {
+    const { service, prisma } = startHarness('PAUSED');
+    await service.start('u', 'ss', 'Texas', 'DEEPEN');
+    expect(prisma.emailFinderJob.update).toHaveBeenCalledWith({
+      where: { id: 'deep-job' },
+      data: { status: 'RUNNING', finishedAt: null },
+    });
+  });
+
+  it('keeps only the new addresses, and says so when there are none', () => {
+    const service = new EmailFinderService(
+      {} as PrismaService,
+      {} as SheetsService,
+      {} as RedisService,
+      {} as RealtimeService,
+    );
+    const input = { title: 'Tiger Dojo', knownEmails: ['info@tiger.com'] };
+    expect(
+      service.addressOutcome(
+        { status: 'FOUND', email: 'INFO@tiger.com, coach@gmail.com' },
+        'DEEPEN',
+        input,
+      ),
+    ).toEqual({ status: 'FOUND', email: 'coach@gmail.com', notes: null });
+    expect(
+      service.addressOutcome({ status: 'FOUND', email: 'info@tiger.com' }, 'DEEPEN', input),
+    ).toEqual({
+      status: 'NOT_FOUND',
+      email: null,
+      notes: 'No address beyond the one already on file.',
+    });
+    // A contact form is no news for a row that has an address.
+    expect(
+      service.addressOutcome({ status: 'CONTACT_FORM', email: null }, 'DEEPEN', input).status,
+    ).toBe('NOT_FOUND');
+    // Deferred work stays deferred.
+    expect(service.addressOutcome({ status: 'RETRY', email: null }, 'DEEPEN', input).status).toBe(
+      'RETRY',
+    );
+  });
+
+  it('keeps whole addresses when a list is longer than the column, and notes the rest', () => {
+    const service = new EmailFinderService(
+      {} as PrismaService,
+      {} as SheetsService,
+      {} as RedisService,
+      {} as RealtimeService,
+    );
+    const many = Array.from({ length: 80 }, (_, i) => `instructor${i}@a-long-school-domain.com`);
+    const out = service.addressOutcome({ status: 'FOUND', email: many.join(', ') }, 'EMAIL', {});
+    expect(out.status).toBe('FOUND');
+    expect(out.email!.length).toBeLessThanOrEqual(2000);
+    // Never half an address.
+    expect(out.email!.split(', ').every((a) => many.includes(a))).toBe(true);
+    expect(out.notes).toMatch(/^\d+ more address\(es\) didn't fit: /);
+  });
+
+  it('saves only what is new and flags the find as an extra address', async () => {
+    const prisma = {
+      emailFinderRow: {
+        findFirst: vi.fn().mockResolvedValue({
+          jobId: 'job',
+          input: { title: 'Tiger Dojo', knownEmails: ['info@tiger.com'] },
+          job: { userId: 'u1', spreadsheetId: 'ss', sheetTitle: 'Texas', mode: 'DEEPEN' },
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const realtime = { emailFinderFound: vi.fn() };
+    const redis = { client: { set: vi.fn() } };
+    const service = new EmailFinderService(
+      prisma as unknown as PrismaService,
+      {} as SheetsService,
+      redis as unknown as RedisService,
+      realtime as unknown as RealtimeService,
+    );
+    vi.spyOn(service as never, 'scheduleFlush').mockImplementation(() => undefined);
+    await service.submit([
+      {
+        id: 'row',
+        leaseToken: 'lease',
+        status: 'FOUND',
+        email: 'info@tiger.com, kathy@gmail.com',
+        researchComplete: true,
+      },
+    ]);
+    expect(prisma.emailFinderRow.updateMany.mock.calls[0]![0].data).toMatchObject({
+      status: 'FOUND',
+      email: 'kathy@gmail.com',
+    });
+    expect(realtime.emailFinderFound).toHaveBeenCalledWith('u1', {
+      find: expect.objectContaining({ email: 'kathy@gmail.com', extra: true }),
+    });
+  });
+
+  it('lets every other queued row go first, then numbers, then extra addresses', async () => {
+    const findMany = vi
+      .fn()
+      .mockResolvedValueOnce([{ id: 'email-row' }])
+      .mockResolvedValueOnce([{ id: 'phone-row' }])
+      .mockResolvedValueOnce([{ id: 'deepen-row' }])
+      .mockResolvedValueOnce([
+        { id: 'email-row', input: {}, job: { mode: 'EMAIL' } },
+        { id: 'phone-row', input: {}, job: { mode: 'PHONE' } },
+        { id: 'deepen-row', input: {}, job: { mode: 'DEEPEN' } },
+      ]);
+    const prisma = {
+      emailFinderRow: { updateMany: vi.fn().mockResolvedValue({ count: 0 }), findMany },
+    };
+    const redis = { client: { set: vi.fn() } };
+    const service = new EmailFinderService(
+      prisma as unknown as PrismaService,
+      {} as SheetsService,
+      redis as unknown as RedisService,
+      {} as RealtimeService,
+    );
+    const claimed = await service.claim(3);
+    expect(findMany.mock.calls[0]![0]).toMatchObject({
+      where: {
+        status: 'PENDING',
+        job: { status: 'RUNNING', mode: { notIn: ['DEEPEN', 'PHONE'] } },
+      },
+      take: 3,
+    });
+    expect(findMany.mock.calls[1]![0]).toMatchObject({
+      where: { status: 'PENDING', job: { status: 'RUNNING', mode: 'PHONE' } },
+      take: 2,
+    });
+    expect(findMany.mock.calls[2]![0]).toMatchObject({
+      where: { status: 'PENDING', job: { status: 'RUNNING', mode: 'DEEPEN' } },
+      take: 1,
+    });
+    expect(claimed.map((r) => r.mode)).toEqual(['EMAIL', 'PHONE', 'DEEPEN']);
+  });
+
+  it('does not look at Deepen rows when the other queues fill the batch', async () => {
+    const findMany = vi
+      .fn()
+      .mockResolvedValueOnce([{ id: 'a' }, { id: 'b' }])
+      .mockResolvedValueOnce([]);
+    const prisma = {
+      emailFinderRow: { updateMany: vi.fn().mockResolvedValue({ count: 0 }), findMany },
+    };
+    const service = new EmailFinderService(
+      prisma as unknown as PrismaService,
+      {} as SheetsService,
+      { client: { set: vi.fn() } } as unknown as RedisService,
+      {} as RealtimeService,
+    );
+    await service.claim(2);
+    // The address hunt filled both places, so neither phone rows nor Deepen
+    // rows were even asked about: the claim reads the ids back instead.
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(findMany.mock.calls[1]![0].where.id).toEqual({ in: ['a', 'b'] });
+  });
+
+  it('adds new addresses after the cell text, notes included, and never a bounced one', async () => {
+    const sheetRows = [header, ['Tiger Dojo', '1 Main St', 'info@tiger.com (front desk)']];
+    const result = {
+      id: 'row',
+      fingerprint: fingerprint(sheetRows[1]!, cols),
+      email: 'dead@tiger.com, kathy@gmail.com',
+      emailType: 'business',
+      sourceUrl: null,
+      decisionMaker: null,
+      contactFormUrl: null,
+    };
+    const prisma = {
+      emailFinderJob: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'job',
+          userId: 'u',
+          spreadsheetId: 'ss',
+          sheetTitle: 'Texas',
+          status: 'RUNNING',
+          mode: 'DEEPEN',
+        }),
+        updateMany: vi.fn(),
+      },
+      emailFinderRow: {
+        findMany: vi.fn().mockResolvedValue([result]),
+        updateMany: vi.fn(),
+        count: vi.fn().mockResolvedValue(0),
+      },
+    };
+    const sheets = {
+      getAccessToken: vi.fn().mockResolvedValue('t'),
+      fetchTabs: vi.fn().mockResolvedValue([{ title: 'Texas', sheetId: 1, columnCount: 20 }]),
+      fetchRows: vi.fn().mockResolvedValue(sheetRows),
+      google: vi.fn().mockResolvedValue({}),
+    };
+    const suppressions = { suppressed: vi.fn().mockResolvedValue(new Set(['dead@tiger.com'])) };
+    const service = new EmailFinderService(
+      prisma as unknown as PrismaService,
+      sheets as unknown as SheetsService,
+      {} as RedisService,
+      {} as RealtimeService,
+      suppressions as never,
+    );
+    await service.flush('job');
+    const data = (
+      sheets.google.mock.calls[0]![3] as { body: { data: { range: string; values: string[][] }[] } }
+    ).body.data;
+    expect(data.find((d) => d.range === "'Texas'!C2")?.values).toEqual([
+      ['info@tiger.com (front desk), kathy@gmail.com'],
+    ]);
   });
 });

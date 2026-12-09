@@ -17,6 +17,7 @@ import { randomUUID } from 'crypto';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import {
+  MORE_PHONE_NUMBERS_HEADER,
   pickFollowUpTemplate,
   US_STATES,
   type PushCallResultDto,
@@ -24,6 +25,7 @@ import {
   type SheetsConnectionStatusDto,
   type SheetsEmailStatus,
   type SheetsFollowUpDto,
+  type SheetsMorePhoneNumbersDto,
   type SheetsSpreadsheetDto,
   type SheetsStatusDto,
   type SheetsTimeZoneCheckDto,
@@ -800,7 +802,159 @@ export class SheetsService {
     return log;
   }
 
-  // ── U.S. Conquest time zone check ─────────────────────────────────────────
+  // ── U.S. Conquest (time zone check and the Phone Hunter's column) ──────────
+
+  /**
+   * Give every tab of "U.S. Conquest" the Phone Hunter's column.
+   *
+   * The workbook's number column is `phoneNumber`: the one number Google's
+   * Business Profile carries. `morePhoneNumbers` is where the Phone Hunter writes
+   * the school's other numbers (up to 10 per cell, comma-separated), so every tab
+   * a caller might dial from needs it. The header is only added where it is
+   * missing, and never over a column that holds data: it goes into the first
+   * column that is empty in every row, exactly like the email finder's columns.
+   */
+  async morePhoneNumbersTabs(userId: string): Promise<SheetsMorePhoneNumbersDto> {
+    const token = await this.getAccessToken(userId);
+    const spreadsheetId = this.cfg.conquestSheetId;
+    const [tabs, spreadsheetName] = await Promise.all([
+      this.fetchTabs(token, spreadsheetId),
+      this.spreadsheetTitle(token, spreadsheetId),
+    ]);
+    const result: SheetsMorePhoneNumbersDto = {
+      spreadsheetId,
+      spreadsheetName,
+      tabs: [],
+      created: 0,
+    };
+    if (tabs.length === 0) return result;
+
+    // Where the header already is, in one read of every tab's first row.
+    const headerRows = await this.readRanges(
+      token,
+      spreadsheetId,
+      tabs.map((t) => a1(t.title, '1:1')),
+      'read U.S. Conquest headers',
+    );
+    const missing: number[] = [];
+    tabs.forEach((tab, i) => {
+      // A "1:1" range answers one row of cells: the header row itself.
+      const headers = (headerRows[i]?.[0] ?? []).map(normalizeHeader);
+      const col = findColumns(headers).morePhones;
+      if (col === -1) {
+        missing.push(i);
+      } else {
+        result.tabs[i] = {
+          sheetTitle: tab.title,
+          column: columnLetter(col + 1),
+          created: false,
+          skipped: null,
+        };
+      }
+    });
+
+    // The tabs without it: a column that is empty in every row, which needs the
+    // whole tab read (a header-less column further right may still hold data).
+    const empty = await this.readRanges(
+      token,
+      spreadsheetId,
+      missing.map((i) => a1(tabs[i]!.title)),
+      'read U.S. Conquest tabs',
+    );
+    const writes: { range: string; values: string[][] }[] = [];
+    const widen: { sheetId: number; length: number }[] = [];
+    missing.forEach((tabIndex, j) => {
+      const tab = tabs[tabIndex]!;
+      const rows = empty[j] ?? [];
+      const dataRows = rows.slice(1).filter((row) => row.some((cell) => text(cell).trim()));
+      if (dataRows.length === 0) {
+        result.tabs[tabIndex] = {
+          sheetTitle: tab.title,
+          column: null,
+          created: false,
+          skipped: 'the tab has no rows yet',
+        };
+        return;
+      }
+      const used = Object.values(findColumns((rows[0] ?? []).map(normalizeHeader))).filter(
+        (i) => i !== -1,
+      );
+      const col = firstEmptyColumn(rows, used);
+      if (col + 1 > tab.columnCount) {
+        widen.push({ sheetId: tab.sheetId, length: col + 1 - tab.columnCount });
+      }
+      writes.push({
+        range: a1(tab.title, `${columnLetter(col + 1)}1`),
+        values: [[MORE_PHONES_HEADER]],
+      });
+      result.tabs[tabIndex] = {
+        sheetTitle: tab.title,
+        column: columnLetter(col + 1),
+        created: true,
+        skipped: null,
+      };
+    });
+
+    for (const { sheetId, length } of widen) {
+      await this.appendColumns(token, spreadsheetId, sheetId, length);
+    }
+    if (writes.length > 0) {
+      await this.google(
+        token,
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+        'add morePhoneNumbers column',
+        { method: 'POST', body: { valueInputOption: 'RAW', data: writes } },
+      );
+      // The header is part of the tab now: a cached copy would say otherwise.
+      for (const tab of tabs) this.snapshots.delete(this.snapshotKey(spreadsheetId, tab.title));
+    }
+    result.created = writes.length;
+    result.tabs = result.tabs.filter(Boolean);
+    this.logger.log(
+      `U.S. Conquest: morePhoneNumbers added to ${writes.length} tab(s), already on ${tabs.length - missing.length}.`,
+    );
+    return result;
+  }
+
+  /** The workbook's own name (the picker shows it), for a message about it. */
+  private async spreadsheetTitle(token: string, spreadsheetId: string): Promise<string> {
+    try {
+      const body = await this.google<{ properties?: { title?: string } }>(
+        token,
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=properties.title`,
+        'read spreadsheet name',
+      );
+      return body.properties?.title ?? 'U.S. Conquest';
+    } catch {
+      // A name is a label on a message; never fail the sweep for it.
+      return 'U.S. Conquest';
+    }
+  }
+
+  /** Several A1 ranges of one workbook in a handful of batchGet requests. */
+  private async readRanges(
+    token: string,
+    spreadsheetId: string,
+    ranges: string[],
+    ctx: string,
+  ): Promise<Row[][]> {
+    const out: Row[][] = [];
+    for (let i = 0; i < ranges.length; i += 20) {
+      const url = new URL(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet`,
+      );
+      for (const range of ranges.slice(i, i + 20)) url.searchParams.append('ranges', range);
+      const body = await this.google<{ valueRanges?: { values?: Row[] }[] }>(
+        token,
+        url.toString(),
+        ctx,
+      );
+      for (const vr of body.valueRanges ?? []) out.push(vr.values ?? []);
+    }
+    // A range Google answers with nothing still occupies its place in the list.
+    while (out.length < ranges.length) out.push([]);
+    return out;
+  }
 
   async checkConquest(userId: string): Promise<SheetsTimeZoneCheckDto> {
     const token = await this.getAccessToken(userId);
@@ -1010,6 +1164,8 @@ export class SheetsService {
 
 export interface Columns {
   phone: number;
+  /** The Phone Hunter's column: more numbers for the school, beside `phone`. */
+  morePhones: number;
   status: number;
   address: number;
   city: number;
@@ -1040,6 +1196,16 @@ export const FINDER_HEADERS = {
   contactForm: 'contactForm',
 } as const;
 
+/** The Phone Hunter's column, as written into row 1 of every U.S. Conquest tab. */
+export const MORE_PHONES_HEADER = MORE_PHONE_NUMBERS_HEADER;
+
+/**
+ * Header spellings that mean the Phone Hunter's column. They are kept out of
+ * the `phone` fallback below: a tab whose only phone column is morePhoneNumbers
+ * must not have its numbers written back over the "another number" column.
+ */
+const MORE_PHONE_HEADERS = new Set(['morephonenumbers', 'morephones', 'additionalphones']);
+
 export function findColumns(headers: string[]): Columns {
   const exact = (...names: string[]) => headers.findIndex((h) => names.includes(h));
   const first = (...indexes: number[]) => indexes.find((i) => i !== -1) ?? -1;
@@ -1047,8 +1213,13 @@ export function findColumns(headers: string[]): Columns {
   return {
     phone: first(
       exact('phonenumber'),
+      // `morePhoneNumbers` ends in "phone": it is a different column.
       exact('phone', 'telephone', 'tel', 'phoneno'),
-      headers.findIndex((h) => h.includes('phone')),
+      headers.findIndex((h) => h.includes('phone') && !MORE_PHONE_HEADERS.has(h)),
+    ),
+    morePhones: first(
+      exact('morephonenumbers', 'morephones', 'additionalphones'),
+      headers.findIndex((h) => h.includes('more') && h.includes('phone')),
     ),
     status: exact('status'),
     address: first(

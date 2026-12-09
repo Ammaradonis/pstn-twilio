@@ -12,6 +12,8 @@ const sw = vi.hoisted(() => ({
   callNumber: vi.fn(),
 }));
 
+// The cost panel has its own tests; it reads costs from the carrier-portal API.
+vi.mock('../../components/live-cost-panel', () => ({ LiveCostPanel: () => null }));
 vi.mock('../hooks/use-sw-phone', () => {
   const useSwPhone = (select: (s: Record<string, unknown>) => unknown) => select(sw.state);
   useSwPhone.getState = () => sw.state;
@@ -139,6 +141,18 @@ vi.mock('../../lib/api-client', () => {
       emailFinder: {
         start: vi.fn().mockResolvedValue(finderStatus),
         status: vi.fn().mockResolvedValue(finderStatus),
+        setRunning: vi.fn(),
+      },
+      // The Phone Hunter switch reads its tab's state on mount: off here.
+      phoneHunter: {
+        start: vi.fn().mockResolvedValue({ ...finderStatus, jobId: null, status: null }),
+        status: vi.fn().mockResolvedValue({ ...finderStatus, jobId: null, status: null }),
+        setRunning: vi.fn(),
+      },
+      // The Deepen switch reads its tab's state on mount: off here.
+      deepen: {
+        start: vi.fn().mockResolvedValue({ ...finderStatus, jobId: null, status: null }),
+        status: vi.fn().mockResolvedValue({ ...finderStatus, jobId: null, status: null }),
         setRunning: vi.fn(),
       },
       // The Dial page's "FB groups" panel polls this on mount. Without it the

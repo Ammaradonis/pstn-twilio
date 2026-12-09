@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
 
+import { MathHousePage } from '../components/math-house';
 import { formatPhone } from '../lib/format';
 
 import { useMagentaLine } from './lib/magenta-line';
@@ -24,6 +25,7 @@ const NAV = [
   { to: 'contacts', label: 'Contacts' },
   { to: 'history', label: 'History' },
   { to: 'settings', label: 'Settings' },
+  { to: 'math-house', label: 'Math House' },
 ] as const;
 
 export function MagentaApp() {
@@ -107,6 +109,7 @@ export function MagentaApp() {
           <Route path="contacts" element={<MagentaContactsPage />} />
           <Route path="history" element={<MagentaHistoryPage />} />
           <Route path="settings" element={<MagentaSettingsPage />} />
+          <Route path="math-house" element={<MathHousePage softphone="magenta" />} />
           <Route path="*" element={<Navigate to="dial" replace />} />
         </Routes>
       </main>

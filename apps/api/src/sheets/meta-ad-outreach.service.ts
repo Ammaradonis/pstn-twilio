@@ -11,6 +11,9 @@
  *   - no email lands within 20 hours of another email to the same address,
  *     from this sequence or a call-status one;
  *   - emails go out in the school's own 8:00–19:00.
+ * Addresses found for the school after the first email (in its sheet row, or by
+ * the email finder, Deepen included) join from the next email on, as they do in
+ * the call-status sequences. Bounced addresses are left out (GmailService).
  *
  * The schedule lives in meta_ad_outreach, so it survives restarts and
  * deploys; the claim is a conditional update, so two machines never send the
@@ -21,12 +24,13 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { Prisma, type MetaAdOutreach } from '@prisma/client';
 import type { MetaAdOutreachSummaryDto } from '@pstn-twilio/shared';
 
+import { backgroundJobsEnabled, backgroundJobsOff } from '../common/background-jobs';
 import { PrismaService } from '../prisma/prisma.service';
 
 import { facebookKey, nameKey } from './facebook-url';
 import { MIN_GAP_MS } from './follow-up-sequences';
 import { regionFor, rowRecord, type RowData } from './follow-up-vars';
-import { GmailService } from './gmail.service';
+import { GmailBudgetError, GmailService, NoDeliverableRecipientError } from './gmail.service';
 import {
   buildMetaVars,
   inSendWindow,
@@ -166,6 +170,8 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
   private timer: ReturnType<typeof setInterval> | null = null;
   private kickTimer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  /** The finder's addresses per tab, by school name: read once per sweep. */
+  private finderEmails = new Map<string, Promise<Map<string, string[]>>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -176,6 +182,7 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    if (backgroundJobsOff('Meta-ad email sweep')) return;
     this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
     this.timer.unref?.();
     this.kick();
@@ -188,7 +195,7 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
 
   /** New evidence arrived: start its sequences now rather than at the next sweep. */
   kick(): void {
-    if (this.kickTimer) return;
+    if (this.kickTimer || !backgroundJobsEnabled()) return;
     this.kickTimer = setTimeout(() => {
       this.kickTimer = null;
       void this.sweep();
@@ -199,6 +206,7 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
   async sweep(now = new Date()): Promise<void> {
     if (this.running) return;
     this.running = true;
+    this.finderEmails = new Map();
     try {
       await this.plan(now);
       await this.findAddresses(now);
@@ -219,6 +227,7 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`Meta-ad sequence sweep failed: ${(err as Error).message}`);
     } finally {
       this.running = false;
+      this.finderEmails = new Map();
     }
   }
 
@@ -499,22 +508,67 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
 
   // ── Sending ───────────────────────────────────────────────────────────────
 
-  /** The school's opening-hours cells as U.S. Conquest has them now ({} when unknown). */
-  private async currentHours(o: MetaAdOutreach): Promise<RowData> {
-    if (o.spreadsheetId !== this.cfg.conquestSheetId) return {};
+  /** The school's sheet row as the tab has it now (undefined when unreadable or gone). */
+  private async currentRow(o: MetaAdOutreach): Promise<RowData | undefined> {
     try {
       const rows = await this.sheets.currentRows(o.userId, o.spreadsheetId, o.sheetTitle);
       const name = nameKey(o.schoolTitle);
       const same = rows.filter((r) => nameKey(r.title ?? '') === name);
       const phone = ((o.rowData ?? {}) as RowData).phonenumber ?? '';
-      const row = same.find((r) => phone && r.phonenumber === phone) ?? same[0];
-      return hoursCells(row);
+      return same.find((r) => phone && r.phonenumber === phone) ?? same[0];
     } catch (err) {
-      this.logger.warn(
-        `Reading current hours for "${o.schoolTitle}" failed: ${(err as Error).message}`,
-      );
-      return {};
+      this.logger.warn(`Reading the row of "${o.schoolTitle}" failed: ${(err as Error).message}`);
+      return undefined;
     }
+  }
+
+  /** Every FOUND address the finder has for each school of a tab, by school name. */
+  private tabFinderEmails(o: MetaAdOutreach): Promise<Map<string, string[]>> {
+    const key = JSON.stringify([o.userId, o.spreadsheetId, o.sheetTitle]);
+    let hit = this.finderEmails.get(key);
+    if (!hit) {
+      hit = this.prisma.emailFinderRow
+        .findMany({
+          where: {
+            job: { userId: o.userId, spreadsheetId: o.spreadsheetId, sheetTitle: o.sheetTitle },
+            status: 'FOUND',
+            email: { not: null },
+          },
+          select: { input: true, email: true },
+        })
+        .then((rows) => {
+          const byName = new Map<string, string[]>();
+          for (const r of rows ?? []) {
+            const title = (r.input as { title?: string } | null)?.title ?? '';
+            if (!title) continue;
+            const k = nameKey(title);
+            byName.set(k, mergeRecipients(byName.get(k) ?? [], extractEmails(r.email)));
+          }
+          return byName;
+        });
+      hit.catch(() => this.finderEmails.delete(key));
+      this.finderEmails.set(key, hit);
+    }
+    return hit;
+  }
+
+  /**
+   * The sequence's addresses plus any found for the school since: in its sheet
+   * row (the finder writes there too) or in the finder's rows. Never fewer.
+   */
+  private async currentRecipients(o: MetaAdOutreach, row: RowData | undefined): Promise<string> {
+    const current = extractEmails(o.emailTo);
+    let found: string[] = extractEmails(row?.email ?? row?.emailaddress ?? '');
+    try {
+      found = mergeRecipients(
+        found,
+        (await this.tabFinderEmails(o)).get(nameKey(o.schoolTitle)) ?? [],
+      );
+    } catch (err) {
+      this.logger.warn(`Could not look up more addresses: ${(err as Error).message}`);
+    }
+    const merged = mergeRecipients(current, found);
+    return merged.length > current.length ? joinRecipients(merged)! : (o.emailTo ?? '');
   }
 
   private async send(o: MetaAdOutreach, now: Date): Promise<void> {
@@ -537,6 +591,13 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
     if (claimed.count === 0 || !o.emailTo) return;
 
     try {
+      const row = await this.currentRow(o);
+      const to = await this.currentRecipients(o, row);
+      if (to !== o.emailTo) {
+        await this.prisma.metaAdOutreach.update({ where: { id: o.id }, data: { emailTo: to } });
+        this.logger.log(`Meta-ad sequence for "${o.schoolTitle}" now goes to ${to}`);
+        o = { ...o, emailTo: to };
+      }
       if (o.firstSentAt && (await this.replied(o))) {
         await this.prisma.metaAdOutreach.update({
           where: { id: o.id },
@@ -554,7 +615,10 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
       );
       const vars = buildMetaVars({
         // Opening hours may have been found since the row was read: take them from the sheet now.
-        row: { ...((o.rowData ?? {}) as RowData), ...(await this.currentHours(o)) },
+        row: {
+          ...((o.rowData ?? {}) as RowData),
+          ...(o.spreadsheetId === this.cfg.conquestSheetId ? hoursCells(row) : {}),
+        },
         schoolTitle: o.schoolTitle,
         sheetTitle: o.sheetTitle,
         ad: o.ad as unknown as AdFacts,
@@ -563,7 +627,11 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
         now,
       });
       const email = renderMetaEmail(loadMetaSequence()[o.step - 1]!, vars);
-      await this.gmail.send(o.userId, o.emailTo, email.subject, email.body);
+      await this.gmail.send(o.userId, o.emailTo!, email.subject, email.body, {
+        source: 'meta-ad',
+        refId: o.id,
+        step: o.step,
+      });
       const sentAt = new Date();
       const firstSentAt = o.firstSentAt ?? sentAt;
       const next = o.step + 1;
@@ -589,6 +657,28 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
       );
     } catch (err) {
       const message = (err as Error).message.slice(0, 500);
+      if (err instanceof GmailBudgetError) {
+        // The day's sending budget is spent: the same email later, in the
+        // school's sending window, with the claim's attempt given back.
+        await this.prisma.metaAdOutreach.update({
+          where: { id: o.id },
+          data: {
+            status: 'PENDING',
+            dueAt: inSendWindow(err.retryAt, o.timeZone),
+            attempts: o.attempts,
+            error: message,
+          },
+        });
+        return;
+      }
+      if (err instanceof NoDeliverableRecipientError) {
+        await this.prisma.metaAdOutreach.update({
+          where: { id: o.id },
+          data: { status: 'BOUNCED', dueAt: null, error: message },
+        });
+        this.logger.log(`Meta-ad sequence for "${o.schoolTitle}" stopped: ${message}`);
+        return;
+      }
       const attempts = o.attempts + 1;
       await this.prisma.metaAdOutreach.update({
         where: { id: o.id },
@@ -630,7 +720,7 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
       waitingForEmail: count('WAITING_EMAIL'),
       finished: count('SENT'),
       replied: count('REPLIED'),
-      stopped: count('FAILED', 'SKIPPED'),
+      stopped: count('FAILED', 'SKIPPED', 'BOUNCED'),
       emailsSent: rows.reduce((sum, r) => sum + r.emailsSent, 0),
     };
   }

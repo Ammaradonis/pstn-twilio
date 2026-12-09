@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 
+import { MathHousePage } from '../components/math-house';
+
 import { CallControls } from './components/call-controls';
 import { releaseSoftphone, useSoftphoneDevice } from './hooks/use-softphone-device';
 import { isCallInProgress } from './lib/dial-readiness';
@@ -66,6 +68,7 @@ export function SoftphoneApp() {
             <NavItem to="/softphone/recordings">Recordings</NavItem>
             <NavItem to="/softphone/devices">Device</NavItem>
             <NavItem to="/softphone/diagnostics">Diagnostics</NavItem>
+            <NavItem to="/softphone/math-house">Math House</NavItem>
           </nav>
           <a
             href="/dashboard"
@@ -106,6 +109,7 @@ export function SoftphoneApp() {
           <Route path="recordings" element={<RecordingsPage />} />
           <Route path="devices" element={<DevicesPage />} />
           <Route path="diagnostics" element={<DiagnosticsPage />} />
+          <Route path="math-house" element={<MathHousePage softphone="bulkvs" />} />
           <Route path="*" element={<Navigate to="dial" replace />} />
         </Routes>
       </main>

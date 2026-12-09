@@ -279,6 +279,43 @@ when the page says it, so a row with a vague site gets no profile rather than a
 wrong one. The three sentences built from those facts, and the sentence bank they
 come from, are described in [docs/status-sentences.md](../../docs/status-sentences.md).
 
+## Phone Hunter: more numbers for a school
+
+The sheet's `phoneNumber` column holds the one number Google's Business Profile
+carries. `PHONE` is the job mode that hunts the school's other numbers — a
+front desk, the owner's mobile, a second branch, a WhatsApp line — and the Dial
+page's **Phone Hunter** switch queues a tab for it. The numbers go into the
+tab's `morePhoneNumbers` column: at most **10 per cell**, comma-separated in
+E.164 (`+15127190123`), appended after anything the cell already holds so a
+hand-typed number or note is never lost. The column is created when a tab is
+first hunted; the switch's "Add to every U.S. Conquest sheet" button writes the
+header into every tab of the workbook that lacks it.
+
+`email_finder/phones.py` does the hunting, cheapest and most reliable source
+first:
+
+1. the Google Business Profile panel;
+2. the school's own site — `tel:` links and schema.org `telephone` fields on
+   the home and contact/about/team pages (JavaScript-only pages are rendered);
+3. its Facebook and Instagram profiles (logged-in read, rate-limited like the
+   email hunt's);
+4. free Google searches, then Brave (a credit each) — snippets quote a number
+   straight out of a listing, and the pages themselves are read when the
+   school's own site never mentioned it;
+5. business listings, then the style federations and associations
+   (`sources.py`): a member page lists the school's number.
+
+Every candidate is normalised the way the API stores it and checked against the
+numbers the row already has. A fax line (the label right before it), a
+platform's support number, a repeated-digit placeholder, the reserved 555
+exchange, or anything that isn't a whole number (a date, a ZIP+4, a price, a
+long ID) is dropped rather than written. Numbers are scored by where they were
+found and what surrounds them — the school's own tap-to-call link beats a search
+snippet, a number beside "owner"/"head instructor" or one in the school's own
+area code ranks higher, a footer number and a toll-free line rank lower. Rows
+wait behind the address hunt and ahead of Deepen; a row whose cell is already
+full is not queued.
+
 ## Recovery, limits and evaluation
 
 SQLite caches searches and pages, stores daily request reservations and keeps an

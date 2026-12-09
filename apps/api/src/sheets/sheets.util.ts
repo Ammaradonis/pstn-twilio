@@ -2,6 +2,8 @@
  * Small pure helpers for the Sheets module.
  */
 
+import { MORE_PHONE_NUMBERS_LIMIT } from '@pstn-twilio/shared';
+
 /**
  * Format a moment as "5:45pm" in the given IANA time zone. Intl applies the
  * zone's DST rules for that date, so clock changes need no special handling.
@@ -139,4 +141,154 @@ export function mergeRecipients(base: readonly string[], extra: readonly string[
 export function sharesRecipient(a: string | null | undefined, b: readonly string[]): boolean {
   const mine = new Set(extractEmails(a).map((x) => x.toLowerCase()));
   return b.some((x) => mine.has(x.toLowerCase()));
+}
+
+/** `addresses` without the ones in `drop` (case doesn't matter). */
+export function withoutAddresses(
+  addresses: readonly string[],
+  drop: Iterable<string> | null | undefined,
+): string[] {
+  const gone = new Set([...(drop ?? [])].map((x) => x.toLowerCase()));
+  return gone.size ? addresses.filter((a) => !gone.has(a.toLowerCase())) : [...addresses];
+}
+
+/** email_finder_rows.email is VarChar(2000). */
+export const ADDRESS_LIST_MAX_CHARS = 2000;
+
+/**
+ * As many whole addresses as fit in `max` characters once joined with ", ",
+ * best first. Cutting the joined string instead (what `clip` did) could end the
+ * list halfway through an address, which `extractEmails` then quietly dropped
+ * or, worse, kept as a different, wrong address.
+ */
+export function fitAddressList(
+  addresses: readonly string[],
+  max = ADDRESS_LIST_MAX_CHARS,
+): { kept: string[]; dropped: string[] } {
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  let length = 0;
+  for (const address of addresses) {
+    const next = length + (kept.length ? 2 : 0) + address.length;
+    if (next <= max && dropped.length === 0) {
+      kept.push(address);
+      length = next;
+    } else {
+      dropped.push(address);
+    }
+  }
+  return { kept, dropped };
+}
+
+/**
+ * A cell's text with `add` appended after what is already there, so a note
+ * typed next to an address ("info@x.com (front desk)") survives. Only the
+ * addresses the cell doesn't hold yet are added; unchanged when there are none.
+ */
+export function appendAddresses(cell: string, add: readonly string[]): string {
+  const fresh = withoutAddresses(extractEmails(add.join(' ')), extractEmails(cell));
+  if (fresh.length === 0) return cell;
+  const base = cell.trim().replace(/[\s,;|]+$/, '');
+  return base ? `${base}, ${fresh.join(', ')}` : fresh.join(', ');
+}
+
+// ── Phone numbers (the morePhoneNumbers column) ──────────────────────────────
+
+/**
+ * A run of digits with the separators phone numbers are written with:
+ * "+1 (205) 555-1234", "205.555.1234", "020 4572 6501", "205-555-1234 ext 2"
+ * (the extension digits are dropped by nationalDigits' length rule).
+ */
+const PHONE_IN_TEXT = /\+?\d[\d\s().-]{7,20}\d/g;
+
+/**
+ * Every phone number in a cell, as national digits (US "2055551234", UK
+ * "02045726501"), each once. Anything that isn't a whole 10- or 11-digit
+ * number is left out, which is what keeps dates, ZIP codes and prices out of
+ * the morePhoneNumbers column.
+ */
+export function extractPhones(cell: string | null | undefined): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const match of String(cell ?? '').matchAll(PHONE_IN_TEXT)) {
+    const digits = nationalDigits(match[0]);
+    if (!digits || seen.has(digits)) continue;
+    seen.add(digits);
+    out.push(digits);
+  }
+  return out;
+}
+
+/**
+ * The number in E.164, which is what the morePhoneNumbers column stores: it is
+ * unambiguous, and both the dialer and any later campaign can dial it as-is.
+ * `country` decides what a 10-digit number is: "GB" reads it as a UK number
+ * (whose trunk 0 only exists nationally), anything else as NANP.
+ */
+export function phoneE164(national: string, country: 'US' | 'GB' = 'US'): string {
+  const digits = national.replace(/\D/g, '');
+  if (country === 'GB') return `+44${digits.replace(/^0/, '')}`;
+  return `+1${digits}`;
+}
+
+/**
+ * The country a row's own number says the school is in. A +44 (however it is
+ * spaced) is British, and so is a number written the national way — a UK one
+ * starts with its trunk 0 and is 11 digits, which no NANP number is.
+ */
+export function phoneCountry(cell: string | null | undefined): 'US' | 'GB' {
+  const raw = String(cell ?? '');
+  if (/\+?\s*44[\s(.-]/.test(raw) || /^\+44/.test(raw.trim())) return 'GB';
+  const national = extractPhones(raw)[0];
+  if (national?.startsWith('0') && national.length === 11) return 'GB';
+  return 'US';
+}
+
+/**
+ * At most `limit` whole numbers, best first, and the ones left out: the
+ * morePhoneNumbers column holds up to 10 per cell, so a longer list (a
+ * directory page listing a whole federation) is cut rather than overflowing it.
+ */
+export function limitPhones(
+  numbers: readonly string[],
+  limit: number = MORE_PHONE_NUMBERS_LIMIT,
+): { kept: string[]; dropped: string[] } {
+  return { kept: numbers.slice(0, Math.max(0, limit)), dropped: numbers.slice(Math.max(0, limit)) };
+}
+
+/** The numbers as one cell: "+12055551234, +12055559999". */
+export function joinPhones(numbers: readonly string[]): string | null {
+  return numbers.length ? numbers.join(', ') : null;
+}
+
+/**
+ * The E.164 form of one number a hunt reported, or null when it isn't a whole
+ * number. The country comes from the number itself: a +44 (or a national UK
+ * 0…) is British, anything else NANP. Storing one form means the same number
+ * found on two pages is one number, and any later campaign can dial it as-is.
+ */
+export function cleanPhoneE164(raw: string): string | null {
+  const matched = extractPhones(raw);
+  // One number per value: "+12055551234 and +12055559999" is a list, not a number.
+  if (matched.length !== 1) return null;
+  const national = matched[0]!;
+  return national.startsWith('0') ? `+44${national.slice(1)}` : `+1${national}`;
+}
+
+/**
+ * A cell's text with `add` appended after what is already there (and only the
+ * numbers it doesn't hold yet), so a hand-written number or note survives.
+ */
+export function appendPhones(cell: string, add: readonly string[]): string {
+  const known = new Set(extractPhones(cell));
+  const fresh: string[] = [];
+  for (const number of add) {
+    const key = nationalDigits(number);
+    if (!key || known.has(key)) continue;
+    known.add(key);
+    fresh.push(number);
+  }
+  if (fresh.length === 0) return cell;
+  const base = cell.trim().replace(/[\s,;|]+$/, '');
+  return base ? `${base}, ${fresh.join(', ')}` : fresh.join(', ');
 }

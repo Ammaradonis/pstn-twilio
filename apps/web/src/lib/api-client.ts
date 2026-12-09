@@ -20,6 +20,7 @@ import type {
   PurchaseNumberInput,
   RecordingPreferenceDto,
   SendMessageInput,
+  EmailBouncesDto,
   EmailFinderStatusDto,
   FbGroupsStatusDto,
   MetaAdFilterMode,
@@ -31,6 +32,7 @@ import type {
   SheetsFollowUpMessageDto,
   SheetsSpreadsheetDto,
   SheetsStatusDto,
+  SheetsMorePhoneNumbersDto,
   SheetsTimeZoneCheckDto,
   SheetDialListDto,
   SheetTabDto,
@@ -560,6 +562,9 @@ export const api = {
       }),
     timezoneCheck: () =>
       request<SheetsTimeZoneCheckDto>('/sheets/timezone-check', { method: 'POST' }),
+    /** Give every tab of "U.S. Conquest" the Phone Hunter's morePhoneNumbers column. */
+    morePhoneNumbers: () =>
+      request<SheetsMorePhoneNumbersDto>('/sheets/more-phone-numbers', { method: 'POST' }),
     followUpMessage: (id: string) =>
       request<SheetsFollowUpMessageDto>(`/sheets/follow-ups/${encodeURIComponent(id)}/message`),
     markFollowUpSent: (id: string) =>
@@ -581,6 +586,58 @@ export const api = {
     setRunning: (jobId: string, action: 'pause' | 'resume' | 'cancel') =>
       request<EmailFinderStatusDto>(`/email-finder/${encodeURIComponent(jobId)}/${action}`, {
         method: 'POST',
+      }),
+  },
+
+  /**
+   * Deepen: more addresses for the tab's rows that already have one. A switch:
+   * `start` turns it on (and queues rows that gained an address since), pausing
+   * the job turns it off. Its rows wait behind every other finder row.
+   */
+  deepen: {
+    start: (spreadsheetId: string, sheetTitle: string) =>
+      request<EmailFinderStatusDto>('/email-finder/deepen', {
+        method: 'POST',
+        body: { spreadsheetId, sheetTitle },
+      }),
+    status: (spreadsheetId: string, sheetTitle: string) =>
+      request<EmailFinderStatusDto>('/email-finder/deepen/status', {
+        query: { spreadsheetId, sheetTitle },
+      }),
+    setRunning: (jobId: string, action: 'pause' | 'resume') =>
+      request<EmailFinderStatusDto>(`/email-finder/${encodeURIComponent(jobId)}/${action}`, {
+        method: 'POST',
+      }),
+  },
+
+  /**
+   * Phone Hunter: the numbers a school publishes beyond its phoneNumber cell,
+   * written into the tab's morePhoneNumbers column. A switch like Deepen:
+   * `start` turns it on (and queues rows that gained a number since), pausing
+   * the job turns it off. Its rows wait behind the address hunt.
+   */
+  phoneHunter: {
+    start: (spreadsheetId: string, sheetTitle: string) =>
+      request<EmailFinderStatusDto>('/email-finder/phones', {
+        method: 'POST',
+        body: { spreadsheetId, sheetTitle },
+      }),
+    status: (spreadsheetId: string, sheetTitle: string) =>
+      request<EmailFinderStatusDto>('/email-finder/phones/status', {
+        query: { spreadsheetId, sheetTitle },
+      }),
+    setRunning: (jobId: string, action: 'pause' | 'resume') =>
+      request<EmailFinderStatusDto>(`/email-finder/${encodeURIComponent(jobId)}/${action}`, {
+        method: 'POST',
+      }),
+  },
+
+  /** Addresses outreach email no longer goes to: they hard-bounced. */
+  bounces: {
+    list: () => request<EmailBouncesDto>('/sheets/bounces'),
+    allow: (address: string) =>
+      request<{ ok: true }>(`/sheets/bounces/${encodeURIComponent(address)}`, {
+        method: 'DELETE',
       }),
   },
 

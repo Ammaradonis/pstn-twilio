@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 
 import { AppLayout } from './components/app-layout';
+import { MathHousePage } from './components/math-house';
 import { RequireAuth } from './components/require-auth';
 import { AnswerPage } from './pages/answer';
 import { CallsPage } from './pages/calls';
@@ -122,6 +123,7 @@ export function App() {
           <Route path="/numbers/:numberId/dial" element={<DialPage />} />
           <Route path="/voicemail-drop" element={<VoicemailDropPage />} />
           <Route path="/sms-campaign" element={<SmsCampaignPage />} />
+          <Route path="/math-house" element={<MathHousePage softphone="twilio" />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/settings/twilio" element={<SettingsTwilio />} />
           <Route path="/settings/security" element={<SettingsSecurity />} />

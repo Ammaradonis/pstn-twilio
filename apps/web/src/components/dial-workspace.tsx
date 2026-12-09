@@ -27,11 +27,14 @@ import { watchRecordingDownload } from '../lib/recording-downloads';
 
 import { AiAgentPanel } from './ai-agent-panel';
 import { CallQualityPanel, LastCallAudioPanel } from './call-quality';
+import { DeepenSwitch } from './deepen-switch';
 import { EmailFinderStatus } from './email-finder-status';
 import { FbGroupsButton } from './fb-groups-button';
+import { LiveCostPanel } from './live-cost-panel';
 import { MetaAdFilterButton } from './meta-ad-filter-button';
 import { MicrophonePicker } from './microphone-picker';
 import { PersonalizeButton } from './personalize-button';
+import { PhoneHunterSwitch } from './phone-hunter-switch';
 import { postCallDraftKey, PostCallStatusPanel } from './post-call-status-panel';
 import { SheetDialer } from './sheet-dialer';
 import { SocialEnrichmentButton } from './social-enrichment-button';
@@ -1419,6 +1422,20 @@ export function DialWorkspace({
           />
         )}
         {spreadsheetId && sheetTitle && (
+          <PhoneHunterSwitch
+            key={`phones:${spreadsheetId}:${sheetTitle}`}
+            spreadsheetId={spreadsheetId}
+            sheetTitle={sheetTitle}
+          />
+        )}
+        {spreadsheetId && sheetTitle && (
+          <DeepenSwitch
+            key={`deepen:${spreadsheetId}:${sheetTitle}`}
+            spreadsheetId={spreadsheetId}
+            sheetTitle={sheetTitle}
+          />
+        )}
+        {spreadsheetId && sheetTitle && (
           <SocialEnrichmentButton
             key={`enrich:${spreadsheetId}:${sheetTitle}`}
             spreadsheetId={spreadsheetId}
@@ -1444,6 +1461,15 @@ export function DialWorkspace({
       </div>
 
       <AiAgentPanel destination={normalizedDestination} />
+
+      {/* The very bottom: what this carrier holds and charges, live. */}
+      <LiveCostPanel
+        softphone={provider.key}
+        callActive={inCallMode}
+        callOpen={voice.connectionState === 'open'}
+        destination={normalizedDestination}
+        from={line.e164}
+      />
 
       {repeatDialWarning && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">

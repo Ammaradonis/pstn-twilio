@@ -282,12 +282,16 @@ describe('email templates', () => {
     expect(() => encodeMessage('a@b.co\r\nBcc: x@y.z', 's', 'b')).toThrow();
   });
 
-  it('addresses one email to every recipient, and nothing else', () => {
+  it('sends one email to every recipient: the first in To, the rest in Bcc', () => {
     const raw = Buffer.from(
-      encodeMessage('info@dojo.com, owner@gmail.com', 's', 'b'),
+      encodeMessage('info@dojo.com, owner@gmail.com, kids@dojo.com', 's', 'b'),
       'base64url',
     ).toString();
-    expect(raw).toContain('To: info@dojo.com, owner@gmail.com\r\n');
+    // Nobody sees who else got it.
+    expect(raw).toContain('To: info@dojo.com\r\nBcc: owner@gmail.com, kids@dojo.com\r\n');
+    expect(
+      Buffer.from(encodeMessage('info@dojo.com', 's', 'b'), 'base64url').toString(),
+    ).not.toContain('Bcc:');
     expect(() => encodeMessage('info@dojo.com, Bcc x@y.z', 's', 'b')).toThrow();
     expect(() => encodeMessage('"Boss" <owner@gmail.com>', 's', 'b')).toThrow();
     expect(() => encodeMessage('', 's', 'b')).toThrow();

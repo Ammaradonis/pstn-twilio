@@ -9,6 +9,7 @@ import { AuthModule } from './auth/auth.module';
 import { CallsModule } from './calls/calls.module';
 import { HttpLoggerMiddleware } from './common/http-logger.middleware';
 import { RequestIdMiddleware } from './common/request-id.middleware';
+import { CostsModule } from './costs/costs.module';
 import { DiagnosticsModule } from './diagnostics/diagnostics.module';
 import { HealthModule } from './health/health.module';
 import { MessagesModule } from './messages/messages.module';
@@ -65,6 +66,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     PstnModule,
     VoipmsModule,
     TelnyxModule,
+    CostsModule,
   ],
 })
 export class AppModule implements NestModule {

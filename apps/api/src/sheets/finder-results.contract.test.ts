@@ -35,13 +35,49 @@ describe('email finder worker results', () => {
       expect(parsed.data.results[0]!.email).toBe('info@dojo.com, owner@gmail.com');
   });
 
-  it('rejects an address list with anything else in it', () => {
-    for (const email of ['info@dojo.com, call us', 'info@dojo.com; owner@gmail.com', ',']) {
+  it('keeps the addresses of a list and drops whatever else is in it', () => {
+    // A rejected result is researched again and rejected again, round after
+    // round, so one odd part no longer throws the good addresses away.
+    for (const [email, kept] of [
+      ['info@dojo.com, call us', 'info@dojo.com'],
+      ['info@dojo.com; owner@gmail.com', 'info@dojo.com, owner@gmail.com'],
+      ["info@dojo.com, o'brien@dojo.com", 'info@dojo.com'],
+    ] as const) {
+      const parsed = finderResultsSchema.safeParse({
+        results: [{ ...base, status: 'FOUND', email, mode: 'EMAIL' }],
+      });
+      expect(parsed.success, email).toBe(true);
+      if (parsed.success) expect(parsed.data.results[0]!.email, email).toBe(kept);
+    }
+  });
+
+  it('rejects a list with no address in it', () => {
+    for (const email of [',', 'call us', 'Bcc: x', '"Boss" <>']) {
       const parsed = finderResultsSchema.safeParse({
         results: [{ ...base, status: 'FOUND', email, mode: 'EMAIL' }],
       });
       expect(parsed.success, email).toBe(false);
     }
+  });
+
+  it('accepts a list longer than the column: the service keeps what fits', () => {
+    const many = Array.from({ length: 120 }, (_, i) => `coach${i}@dojo-with-a-long-name.com`);
+    const parsed = finderResultsSchema.safeParse({
+      results: [{ ...base, status: 'FOUND', email: many.join(', '), mode: 'EMAIL' }],
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('accepts a DEEPEN result', () => {
+    const parsed = finderResultsSchema.safeParse({
+      results: [{ ...base, status: 'FOUND', email: 'coach@gmail.com', mode: 'DEEPEN' }],
+    });
+    expect(parsed.success).toBe(true);
+    expect(
+      finderResultsSchema.safeParse({
+        results: [{ ...base, status: 'FOUND', email: null, mode: 'DEEPEN' }],
+      }).success,
+    ).toBe(false);
   });
 
   it('accepts an ENRICH result that found socials but no email', () => {
@@ -111,6 +147,44 @@ describe('email finder worker results', () => {
         'A profile FOUND needs the facts it found',
       );
     }
+  });
+
+  it('accepts a Phone Hunter result: numbers, no email', () => {
+    const parsed = finderResultsSchema.safeParse({
+      results: [
+        {
+          ...base,
+          mode: 'PHONE',
+          status: 'FOUND',
+          email: null,
+          phones: ['+15127190123', '(512) 719-0456'],
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.results[0]!.phones).toEqual(['+15127190123', '(512) 719-0456']);
+    }
+  });
+
+  it('rejects a PHONE FOUND that carries no number', () => {
+    const parsed = finderResultsSchema.safeParse({
+      results: [{ ...base, mode: 'PHONE', status: 'FOUND', email: null, phones: [] }],
+    });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues.map((i) => i.message)).toContain(
+        'A phone FOUND needs at least one number',
+      );
+    }
+  });
+
+  it('accepts a PHONE row that found nothing new', () => {
+    expect(
+      finderResultsSchema.safeParse({
+        results: [{ ...base, mode: 'PHONE', status: 'NOT_FOUND', email: null }],
+      }).success,
+    ).toBe(true);
   });
 
   it('rounds a fractional retryAfter instead of rejecting the result', () => {

@@ -15,6 +15,7 @@ const PRIMARY_NAV = [
   { to: '/numbers/new', label: 'New number' },
   { to: '/voicemail-drop', label: 'Voicemail drop' },
   { to: '/sms-campaign', label: 'SMS campaign' },
+  { to: '/math-house', label: 'Math House' },
 ];
 
 const SECONDARY_NAV = [

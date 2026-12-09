@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 
+import { MathHousePage } from '../components/math-house';
 import { useAuthStore } from '../lib/auth-store';
 
 import { SwCallBar } from './components/sw-call-bar';
@@ -73,6 +74,7 @@ export function SignalwireApp() {
             <NavItem to="/signalwire/voicemail">Voicemail</NavItem>
             <NavItem to="/signalwire/settings">Settings</NavItem>
             <NavItem to="/signalwire/diagnostics">Diagnostics</NavItem>
+            <NavItem to="/signalwire/math-house">Math House</NavItem>
             {role === 'OWNER' && <NavItem to="/signalwire/owner">Owner</NavItem>}
           </nav>
           <div className="ml-auto flex items-center gap-2">
@@ -128,6 +130,7 @@ export function SignalwireApp() {
           <Route path="recordings" element={<SwRecordingsPage />} />
           <Route path="voicemail" element={<SwVoicemailPage />} />
           <Route path="settings" element={<SwSettingsPage />} />
+          <Route path="math-house" element={<MathHousePage softphone="signalwire" />} />
           <Route path="diagnostics" element={<SwDiagnosticsPage />} />
           {role === 'OWNER' && <Route path="owner" element={<SwAdminPage />} />}
           <Route path="*" element={<Navigate to="dial" replace />} />

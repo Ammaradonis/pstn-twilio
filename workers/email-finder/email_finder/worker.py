@@ -36,7 +36,7 @@ IMPORTED_CODE = code_stamp()
 import httpx
 
 from .cache import Cache
-from .config import CACHE_DIR, load_settings
+from .config import CACHE_DIR, TEMP_SWITCHED, load_settings
 from .fb_runner import FbGroupsRunner, FbRemote
 from .engine import Engine, Finding, Row
 from .fetch import Fetcher
@@ -49,6 +49,14 @@ from .validate import DomainChecker
 
 log = logging.getLogger("email_finder.worker")
 IDLE_POLL_SECONDS = 20
+# email_finder_rows.email is VarChar(2000): a longer list is cut to whole
+# addresses here, best first, so the API never has to (it notes a cut too).
+MAX_EMAIL_LIST_CHARS = 2000
+# More than this many addresses for one school is a page listing other people
+# (a directory, a federation roster), not the school's own inboxes.
+MAX_ADDRESSES_PER_SCHOOL = 12
+# One morePhoneNumbers cell holds ten numbers (shared's MORE_PHONE_NUMBERS_LIMIT).
+PHONE_CELL_LIMIT = 10
 HEARTBEAT_SECONDS = 45
 # How often the log states plainly that this laptop is connected and working.
 LIVENESS_LOG_SECONDS = 300
@@ -131,7 +139,38 @@ def to_row(data: dict) -> Row:
         facebook=data.get("facebook", ""),
         instagram=data.get("instagram", ""),
         shared_domain_count=int(data.get("sharedDomainCount") or 1),
+        known_emails=[str(e) for e in (data.get("knownEmails") or []) if isinstance(e, str)],
+        known_phones=[str(p) for p in (data.get("knownPhones") or []) if isinstance(p, str)],
+        country=str(data.get("country") or ""),
     )
+
+
+def address_list(emails: list[str], known: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """The addresses to report, best first, and the ones left out.
+
+    Each address once (case doesn't matter), never one of `known` (Deepen
+    reports only what the row doesn't have), at most MAX_ADDRESSES_PER_SCHOOL
+    and only whole addresses within MAX_EMAIL_LIST_CHARS once joined with ", ".
+    The old code joined everything and left the API to cut the string at 2,000
+    characters, which could end in half an address; a longer list was rejected
+    outright and the row researched again from scratch, round after round."""
+    skip = {e.lower() for e in (known or [])}
+    kept: list[str] = []
+    dropped: list[str] = []
+    seen: set[str] = set()
+    length = 0
+    for email in emails:
+        key = (email or "").strip().lower()
+        if not key or key in seen or key in skip:
+            continue
+        seen.add(key)
+        next_length = length + (2 if kept else 0) + len(key)
+        if dropped or len(kept) >= MAX_ADDRESSES_PER_SCHOOL or next_length > MAX_EMAIL_LIST_CHARS:
+            dropped.append(key)
+            continue
+        kept.append(key)
+        length = next_length
+    return kept, dropped
 
 
 def retry_after_seconds(finding: Finding) -> int | None:
@@ -146,21 +185,45 @@ def retry_after_seconds(finding: Finding) -> int | None:
     return min(86400, max(60, int(round(float(finding.retry_after)))))
 
 
-def to_result(row_id: str, f: Finding, lease_token: str, mode: str = "EMAIL") -> dict:
-    # All validated addresses for this school, comma-separated (best first).
+def to_result(row_id: str, f: Finding, lease_token: str, mode: str = "EMAIL",
+              known: list[str] | None = None) -> dict:
+    # All validated addresses for this school, comma-separated (best first);
+    # Deepen reports only the ones the row didn't have.
     all_emails = f.emails if f.emails else ([f.email] if f.email else [])
-    emails_csv = ", ".join(e for e in all_emails if e) or None
+    emails, dropped = address_list(all_emails, known if mode == "DEEPEN" else None)
+    emails_csv = ", ".join(emails) or None
+    notes = list(f.notes)
+    if dropped:
+        notes.append(f"{len(dropped)} more address(es) left out: {', '.join(dropped)}")
     social = f.enrichment if mode == "ENRICH" else None
     retry_after = retry_after_seconds(f)
+    # Phone Hunter: the numbers found, in national digits (the API stores them
+    # as E.164). The cell holds ten, so a longer list is cut here too.
+    phones = list(f.phones[:PHONE_CELL_LIMIT]) if mode == "PHONE" else []
     # In enrichment mode the row's outcome is the social links, not an address:
     # FOUND means at least one column was filled, so the sheet's write-back and
     # the Dial page's "done" count both make sense. Profile mode is the same
     # idea: FOUND means the school published something a sentence can use.
+    # Phone Hunter's FOUND means it found a number the row didn't have.
     if mode == "PROFILE":
         status = "RETRY" if retry_after else ("FOUND" if f.profile else "NOT_FOUND")
     elif mode == "ENRICH":
         status = "RETRY" if retry_after else (
             "FOUND" if social and not (f.notes and f.notes[0].startswith("error:")) else "NOT_FOUND")
+    elif mode == "PHONE":
+        if f.notes and f.notes[0].startswith("error:"):
+            status = "FAILED"
+        else:
+            status = "FOUND" if phones else ("RETRY" if retry_after else "NOT_FOUND")
+    elif mode == "DEEPEN":
+        # FOUND only for an address the row didn't have; a contact form is no
+        # news for a school that already has an address.
+        if f.notes and f.notes[0].startswith("error:"):
+            status = "FAILED"
+        else:
+            status = "RETRY" if retry_after and not emails else ("FOUND" if emails else "NOT_FOUND")
+        if status == "NOT_FOUND" and known:
+            notes.insert(0, f"No address beyond the {len(known)} already on file")
     else:
         status = "RETRY" if retry_after else (
             f.status if not (f.notes and f.notes[0].startswith("error:")) else "FAILED")
@@ -179,10 +242,11 @@ def to_result(row_id: str, f: Finding, lease_token: str, mode: str = "EMAIL") ->
         "sourceUrl": f.source_url if f.source_url and len(f.source_url) <= 1000 else None,
         "decisionMaker": f.decision_maker[:200] if f.decision_maker else None,
         "contactFormUrl": f.contact_form_url if f.contact_form_url and len(f.contact_form_url) <= 1000 else None,
-        "notes": "; ".join(f.notes)[:1000] or None,
-        "method": f.method[:200] if f.method and f.email else None,
+        "notes": "; ".join(notes)[:1000] or None,
+        "method": f.method[:200] if f.method and (emails or phones) else None,
         **({"enrichment": f.enrichment} if f.enrichment else {}),
         **({"profile": f.profile} if f.profile else {}),
+        **({"phones": phones} if phones else {}),
     }
 
 
@@ -424,23 +488,28 @@ async def run() -> bool:
         row = to_row(item["input"])
         # The API says which pass this row belongs to: the address hunt, the
         # social-column enrichment (Engine.enrich) that never scores addresses,
-        # or the profile pass (Engine.profile) behind the Status cell's sentences.
+        # the profile pass (Engine.profile) behind the Status cell's sentences,
+        # or the number hunt (Engine.phones) behind morePhoneNumbers.
         requested = str(item.get("mode") or "").upper()
-        mode = requested if requested in ("ENRICH", "PROFILE") else "EMAIL"
-        run = {"ENRICH": engine.enrich, "PROFILE": engine.profile}.get(mode, engine.find)
+        mode = requested if requested in ("ENRICH", "PROFILE", "DEEPEN", "PHONE") else "EMAIL"
+        run = {"ENRICH": engine.enrich, "PROFILE": engine.profile,
+               "DEEPEN": engine.deepen, "PHONE": engine.phones}.get(mode, engine.find)
         try:
             finding = await asyncio.wait_for(run(row), timeout=settings.row_timeout)
         except asyncio.TimeoutError:
             finding = Finding(notes=["Research time limit reached; will resume using cached pages"], retry_after=1800, research_complete=False)
-        result = to_result(item["id"], finding, item["leaseToken"], mode)
+        result = to_result(item["id"], finding, item["leaseToken"], mode, row.known_emails)
         social = ", ".join(sorted(finding.enrichment)) if mode == "ENRICH" else ""
+        numbers = ", ".join(finding.phones[:PHONE_CELL_LIMIT]) if mode == "PHONE" else ""
         facts = ""
         if mode == "PROFILE" and finding.profile:
             facts = ", ".join((finding.profile.get("programs") or finding.profile.get("styles") or [])[:2])
-        log.info("Research finished: %s (%s) row=%s%s%s%s%s", result["status"],
+        log.info("Research finished: %s%s (%s) row=%s%s%s%s%s%s", result["status"],
+                 f" +{len(result['email'].split(', '))} address(es)" if mode == "DEEPEN" and result["email"] else "",
                  finding.email_type or "unresolved", item["id"],
                  f" — {finding.method}" if finding.method else "",
                  f" — social: {social}" if social else "",
+                 f" — numbers: {numbers}" if numbers else "",
                  f" — profile: {facts}" if facts else "",
                  f"; retry in {finding.retry_after}s" if finding.retry_after else "")
         cache.set("outbox-v2", item["id"], {"kind": "research", "result": result}, 365 * 86400)
@@ -569,6 +638,8 @@ async def _sleep(stop: asyncio.Event, seconds: float) -> None:
 
 def main() -> None:
     setup_logging()
+    if TEMP_SWITCHED:
+        log.info("%%TEMP%% is not writable for this process; temp files go to %s", TEMP_SWITCHED)
     lockfile = (CACHE_DIR / "worker.lock").open("a+b")
     if os.name == "nt":
         import msvcrt

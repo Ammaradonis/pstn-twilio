@@ -23,6 +23,7 @@ const EMAIL_STATUS_LABEL: Record<SheetsEmailStatus, string> = {
   CANCELLED: 'Cancelled',
   MANUAL: 'Contact form needs review',
   REPLIED: 'Replied, sequence stopped',
+  BOUNCED: 'Every address bounced, sequence stopped',
 };
 
 export function SettingsSheets() {
@@ -227,6 +228,8 @@ ${message.body}`);
         </div>
       )}
 
+      {isConnected && <BouncedAddresses />}
+
       {isConnected && (
         <div className="space-y-2 rounded border border-slate-200 bg-white p-4">
           <h2 className="text-sm font-semibold text-slate-700">Time zones</h2>
@@ -318,5 +321,68 @@ ${message.body}`);
         </p>
       </div>
     </section>
+  );
+}
+
+/**
+ * Addresses that hard-bounced (read from Gmail's delivery-failure notices every
+ * half hour). Follow-up and Meta-ad emails leave them out, and the email finder
+ * never writes them back into a sheet. "Allow again" removes one from the list.
+ */
+function BouncedAddresses() {
+  const queryClient = useQueryClient();
+  const bounces = useQuery({
+    queryKey: ['sheets', 'bounces'],
+    queryFn: () => api.bounces.list(),
+    refetchInterval: 5 * 60_000,
+    retry: false,
+  });
+  const allow = useMutation({
+    mutationFn: (address: string) => api.bounces.allow(address),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['sheets', 'bounces'] }),
+  });
+  if (bounces.isError) return null;
+  const data = bounces.data;
+  return (
+    <div className="space-y-2 rounded border border-slate-200 bg-white p-4">
+      <h2 className="text-sm font-semibold text-slate-700">Bounced addresses</h2>
+      <p className="text-xs text-slate-500">
+        Read from Gmail&apos;s delivery-failure notices every half hour. Follow-up emails skip these
+        addresses; a school whose every address bounced stops its sequence.
+      </p>
+      {data?.total === 0 && <p className="text-xs text-slate-500">None.</p>}
+      {!!data?.total && (
+        <ul className="divide-y divide-slate-100">
+          {data.recent.map((b) => (
+            <li
+              key={b.address}
+              className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs"
+            >
+              <div className="min-w-0">
+                <p className="truncate font-mono text-slate-800">{b.address}</p>
+                <p className="truncate text-slate-500" title={b.reason ?? undefined}>
+                  {new Date(b.bouncedAt).toLocaleDateString()}
+                  {b.statusCode ? ` · ${b.statusCode}` : ''}
+                  {b.reason ? ` · ${b.reason}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => allow.mutate(b.address)}
+                disabled={allow.isPending}
+                className="rounded border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Allow again
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!!data && data.total > data.recent.length && (
+        <p className="text-xs text-slate-500">
+          Showing the newest {data.recent.length} of {data.total.toLocaleString()}.
+        </p>
+      )}
+    </div>
   );
 }

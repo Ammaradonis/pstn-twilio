@@ -2,6 +2,8 @@ import type { PstnProvider } from '@pstn-twilio/shared';
 import { useEffect } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
+import { MathHousePage } from '../components/math-house';
+
 import { PstnCallBar, PstnLinkStatus } from './components/call-bar';
 import { providerLabel } from './components/pstn-ui';
 import { usePstnDevice } from './hooks/use-pstn-device';
@@ -86,6 +88,9 @@ export function PstnProviderApp({ provider }: { provider: PstnProvider }) {
             <NavItem to="diagnostics" accent={ACCENT[provider]}>
               Diagnostics
             </NavItem>
+            <NavItem to="math-house" accent={ACCENT[provider]}>
+              Math House
+            </NavItem>
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <PstnLinkStatus state={device.linkState} detail={device.linkDetail} />
@@ -148,6 +153,10 @@ export function PstnProviderApp({ provider }: { provider: PstnProvider }) {
           <Route path="messages" element={<PstnMessagesPage provider={provider} />} />
           <Route path="settings" element={<PstnSettingsPage provider={provider} />} />
           <Route path="diagnostics" element={<PstnDiagnosticsPage provider={provider} />} />
+          <Route
+            path="math-house"
+            element={<MathHousePage softphone={provider === 'VOIPMS' ? 'voipms' : 'telnyx'} />}
+          />
           <Route path="*" element={<Navigate to="dashboard" replace />} />
         </Routes>
       </main>

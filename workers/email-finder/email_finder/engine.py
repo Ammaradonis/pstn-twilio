@@ -122,6 +122,14 @@ class Row:
     facebook: str = ""
     instagram: str = ""
     shared_domain_count: int = 1
+    # Deepen rows: the addresses the sheet already has for this school.
+    known_emails: list[str] = field(default_factory=list)
+    # Phone Hunter rows: the numbers the sheet already has, in E.164 (its own
+    # phoneNumber plus whatever morePhoneNumbers holds). The hunt reports only
+    # numbers beyond these.
+    known_phones: list[str] = field(default_factory=list)
+    # Phone Hunter rows: the country the sheet's own number belongs to.
+    country: str = ""
 
 
 @dataclass
@@ -150,6 +158,9 @@ class Finding:
     # timetable, events, offers, age). Profile mode fills it; the API turns it
     # into the three personalised sentences in the Status cell.
     profile: dict | None = None
+    # Phone Hunter: the numbers found beyond the ones the row has (national
+    # digits, best first). The API writes them into morePhoneNumbers as E.164.
+    phones: list[str] = field(default_factory=list)
 
     @property
     def status(self) -> str:
@@ -216,6 +227,57 @@ class Engine:
         except Exception as err:  # noqa: BLE001
             log.exception("enrichment failed: %s", row.title)
             return Finding(notes=[f"error: {err}"])
+
+    async def deepen(self, row: Row) -> Finding:
+        """Deepen: more addresses for a school that already has some.
+
+        The address hunt with every free source read to the end, whatever
+        EMAIL_FINDER_COLLECT says, seeded with the addresses on file
+        (`row.known_emails`): a free Google search for them finds the pages that
+        publish them, which tend to list the school's other inboxes too. Those
+        addresses count as "already has one" wherever the hunt spends something
+        scarce, so paid search runs only with EMAIL_FINDER_COLLECT=paid, the
+        Galaxy only while it has lookups to spare and free Google only while the
+        day's searches have room for schools with no address at all. Returns
+        every address found; the worker reports the new ones.
+        """
+        job = _Job(self, row, deepen=True)
+        try:
+            return await job.run()
+        except Exception as err:  # noqa: BLE001
+            log.exception("deepen failed: %s", row.title)
+            return Finding(notes=[f"error: {err}"])
+
+    async def phones(self, row: Row) -> Finding:
+        """Phone Hunter: the numbers the school publishes beyond its listing's.
+
+        The sheet's phoneNumber column is the number Google's Business Profile
+        carries; schools publish more (a front desk, the owner's mobile, a second
+        branch, a WhatsApp line), and those go into the tab's morePhoneNumbers
+        column, at most ten per cell. phones.py does the hunting: the school's own
+        tap-to-call links and structured data, its Facebook/Instagram profiles,
+        free Google and then Brave searches, business listings, and the style
+        federations and associations that list member schools. Every number is
+        scored by where it was found, checked against the numbers the row has and
+        returned best first.
+        """
+        from .phones import PhoneHunt  # the email path's import cost stays flat
+
+        try:
+            result = await PhoneHunt(self, row).run()
+        except Exception as err:  # noqa: BLE001
+            log.exception("phone hunt failed: %s", row.title)
+            return Finding(notes=[f"error: {err}"])
+        log.info("Phone hunt: %d number(s) for %s (%s)", len(result.phones), row.title,
+                 result.method or "no source")
+        return Finding(
+            phones=result.phones,
+            method=result.method,
+            source_url=result.source_url,
+            notes=result.notes,
+            research_complete=result.research_complete,
+            retry_after=result.retry_after,
+        )
 
     async def profile(self, row: Row) -> Finding:
         """What the school publishes about itself: programmes, staff, timetable.
@@ -311,9 +373,14 @@ class Engine:
 
 
 class _Job:
-    def __init__(self, engine: Engine, row: Row, social_only: bool = False) -> None:
+    def __init__(self, engine: Engine, row: Row, social_only: bool = False,
+                 deepen: bool = False) -> None:
         self.e = engine
         self.row = row
+        # Deepen (Engine.deepen): the row already has addresses; find the rest.
+        self.deepen = deepen
+        self.known: set[str] = {e.strip().lower() for e in (getattr(row, "known_emails", None) or [])
+                                if "@" in (e or "")}
         # Enrichment mode (Engine.enrich): fill the sheet's social columns and
         # nothing else, so the address hunt, its DNS work and its people lookup
         # are all skipped.
@@ -339,6 +406,13 @@ class _Job:
         self.own_domains: set[str] = set()
         if row.website and not host_matches(_host(row.website), SOCIAL_HOSTS | LINK_IN_BIO_HOSTS):
             self.own_domains.add(_registered(_host(row.website)))
+        elif self.known:
+            # No website of its own: an address on file at a non-free-mail
+            # domain says which domain is the school's.
+            for email in self.known:
+                domain = email.split("@", 1)[1]
+                if domain not in FREE_MAIL_DOMAINS:
+                    self.own_domains.add(_registered(domain))
         self.finding = Finding()
         # Search engine that led to a site, profile or listing (see _origin_key).
         self.discovered_by: dict[str, str] = {}
@@ -351,6 +425,11 @@ class _Job:
         self._google_stall_logged = False
         self._scraped: set[str] = set()
         self._all_validated: list[str] = []  # all addresses that passed DNS + scoring
+
+    @property
+    def collect_all(self) -> bool:
+        """Read every source to the end: the engine's collect mode, or Deepen."""
+        return self.deepen or self.e.collect_all
 
     def _sheet_is_bare(self) -> bool:
         """The sheet row itself has nothing to go on: no website of its own and
@@ -569,7 +648,7 @@ class _Job:
             await self._crawl_site(site)
 
         best = await self._decide()
-        if (not best or self.e.collect_all) and self._panel_used and self.social:
+        if (not best or self.collect_all) and self._panel_used and self.social:
             # The profiles its Business Profile lists, before any paid search.
             # Collecting every address, they are read even when the site had one:
             # the owner's own inbox is often only on Facebook or Instagram.
@@ -581,7 +660,7 @@ class _Job:
             # deferred rather than paid for. Every query in the row has then been
             # asked of Google before any Brave credit is considered.
             best = await self._google_pass()
-            if (not best or self.e.collect_all) and self.social:
+            if (not best or self.collect_all) and self.social:
                 # Profiles Google turned up are read before paying for a search.
                 await self._scrape_social_profiles()
                 best = await self._decide()
@@ -600,13 +679,16 @@ class _Job:
         # means Google said "none" or refused. Paid search for a row that already
         # has an address only runs when collect is "paid".
         paid_extra = self.e.collect == "paid" and not free_route
-        if (not best or paid_extra) and self.e.search.enabled and (
+        # Addresses on file (Deepen) count as having one: paid search for such a
+        # row only runs when collect is "paid", like any row with an address.
+        needs_paid = (not best and not self.known) or paid_extra
+        if needs_paid and self.e.search.enabled and (
             not free_route or self._google_blocked or self._google_answered
         ):
             try:
                 for stage in self._search_stages():
                     if (best and best.kind == "decision-maker" and best.score >= 85
-                            and not self.e.collect_all):
+                            and not self.collect_all):
                         break
                     await stage()
                     best = await self._decide()
@@ -616,11 +698,11 @@ class _Job:
                 midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=5, microsecond=0)
                 self.finding.retry_after = min(86400, max(60, int((midnight - now).total_seconds()))) if isinstance(err, SearchBudgetExhausted) else 7200
                 self.finding.notes.append(str(err))
-        elif not best and not free_route:
+        elif not best and not free_route and not self.known:
             self.finding.research_complete = False
             self.finding.notes.append("Search not configured; website-only research")
 
-        if self.e.collect_all or not best or best.kind != "decision-maker":
+        if self.collect_all or not best or best.kind != "decision-maker":
             await self._scrape_social_profiles()
             best = await self._decide()
 
@@ -714,6 +796,11 @@ class _Job:
         google = self.e.google
         if google is None or not google.enabled or self.e.google_mode not in ("bare", "all"):
             return False
+        if self.deepen:
+            # Deepen rows search free Google too (the addresses on file are its
+            # best queries), but only while the day's free searches keep room
+            # for the schools that have no address at all.
+            return google.has_spare()
         if self.e.google_mode == "all":
             return True
         if not (self.site_host or self.social or self.candidates):
@@ -737,7 +824,7 @@ class _Job:
                 best = await self._decide()
                 if self._google_blocked:
                     break
-                if best and best.kind == "decision-maker" and best.score >= 85 and not self.e.collect_all:
+                if best and best.kind == "decision-maker" and best.score >= 85 and not self.collect_all:
                     break
         finally:
             self._free_only = False
@@ -792,7 +879,7 @@ class _Job:
                 # Resolve math challenges on sub-pages too
                 if sub_info.challenge and sub_info.math_answer is not None and self.e.fetcher.use_browser:
                     await self._resolve_math_challenge(page.final_url, sub_info.math_answer)
-            if not self.e.collect_all and self._has_strong_owner_email():
+            if not self.collect_all and self._has_strong_owner_email():
                 break
 
         # Nothing from this site's plain HTML (other sources don't count): many
@@ -893,15 +980,15 @@ class _Job:
                     self.finding.notes.append(f"Social login or human verification required: {url}")
                 # Facebook resisted the browser (blocked, paused, out of page loads): the phone.
                 # With an address already in hand that lookup is only nice to have.
-                if await self._decide():
+                if await self._has_address():
                     galaxy = self.e.galaxy
-                    if self.e.collect_all and galaxy is not None and galaxy.has_spare():
+                    if self.collect_all and galaxy is not None and galaxy.has_spare():
                         await self._galaxy_lookup("facebook", url, optional=True)
                     continue
                 await self._galaxy_lookup("facebook", url)
 
         guessed: set[str] = set()
-        if not instagram and not await self._decide():
+        if not instagram and not await self._has_address():
             for url in facebook:
                 handle = _facebook_handle(url)
                 if handle:
@@ -929,12 +1016,12 @@ class _Job:
             self.social.add(url)
             info = self._take(page.final_url, page.html, page.via)
             links += [link for link in _profile_links(info) if link not in links]
-        if links and (self.e.collect_all or not await self._decide()):
+        if links and (self.collect_all or not await self._decide()):
             await self._follow_profile_links(links)
         # A Facebook page the Instagram profile links to (one round, no further hops).
         for url in sorted(self.social - set(facebook) - self._scraped)[:1]:
             if (host_matches(_host(url), {"facebook.com", "fb.com", "m.facebook.com"})
-                    and _is_profile(url) and (self.e.collect_all or not await self._decide())):
+                    and _is_profile(url) and (self.collect_all or not await self._decide())):
                 self._scraped.add(url)
                 page = await self.e.fetcher.fetch_fb_profile(url)
                 if page and not page.blocked:
@@ -942,16 +1029,20 @@ class _Job:
         # Still nothing: the Instagram app on the Galaxy, which has the Contact
         # button Instagram's website lacks.
         for url in on_phone[:2]:
-            if await self._decide():
+            if await self._has_address():
                 # Already an address: the app's Contact button may list another
                 # one, but only while the phone has lookups to spare, so rows with
                 # nothing yet keep their share of the day's limit.
                 galaxy = self.e.galaxy
-                if not self.e.collect_all or galaxy is None or not galaxy.has_spare():
+                if not self.collect_all or galaxy is None or not galaxy.has_spare():
                     break
                 await self._galaxy_lookup("instagram", url, must_match=url in guessed, optional=True)
                 continue
             await self._galaxy_lookup("instagram", url, must_match=url in guessed)
+
+    async def _has_address(self) -> bool:
+        """An address in hand: found by this run, or (Deepen) already on file."""
+        return bool(self.known) or bool(await self._decide())
 
     async def _galaxy_lookup(self, app: str, url: str, must_match: bool = False,
                              optional: bool = False) -> None:
@@ -1016,7 +1107,7 @@ class _Job:
             elif not self.site_host and not host_matches(host, SNIPPET_ONLY_HOSTS | VENDOR_HOSTS):
                 # Listed by the school's own profile: no phone/town proof needed.
                 await self._crawl_site(link)
-            if not self.e.collect_all and await self._decide():
+            if not self.collect_all and await self._decide():
                 return
 
     # ── search ────────────────────────────────────────────────────────────────
@@ -1111,7 +1202,7 @@ class _Job:
                     self.social.add(r.url.split("?")[0])
             await self._use_results(results, find_site=False, read_pages=1)
             best = await self._decide()
-            if best and best.kind == "decision-maker" and best.score >= 80:
+            if best and best.kind == "decision-maker" and best.score >= 80 and not self.collect_all:
                 return
 
         # ── business listing queries ──────────────────────────────────────────
@@ -1119,7 +1210,7 @@ class _Job:
         results = await self._query(listing_q)
         await self._use_results(results, find_site=not self.site_host, read_pages=2)
         best = await self._decide()
-        if best and best.kind == "decision-maker" and best.score >= 80:
+        if best and best.kind == "decision-maker" and best.score >= 80 and not self.collect_all:
             return
 
         # ── martial arts directory queries ────────────────────────────────────
@@ -1130,7 +1221,7 @@ class _Job:
         results = await self._query(dir_q)
         await self._use_results(results, find_site=not self.site_host, read_pages=3)
         best = await self._decide()
-        if best and best.kind == "decision-maker" and best.score >= 80:
+        if best and best.kind == "decision-maker" and best.score >= 80 and not self.collect_all:
             return
 
         # ── address-only fallback: school has only a name + street address ────
@@ -1143,7 +1234,7 @@ class _Job:
                 results = await self._query(q)
                 await self._use_results(results, find_site=not self.site_host, read_pages=2)
                 best = await self._decide()
-                if best and best.score >= 60:
+                if best and best.score >= 60 and not self.collect_all:
                     return
 
     def _address_fallback_queries(self) -> list[str]:
@@ -1211,12 +1302,20 @@ class _Job:
             results = await self._query(q)
             await self._use_results(results, find_site=not self.site_host, read_pages=2)
             best = await self._decide()
-            if self._google_blocked or (best and best.kind == "decision-maker" and best.score >= 85):
+            if self._google_blocked:
+                return
+            # Collecting every address, a strong owner address is no reason to
+            # skip the remaining free queries: they are where the others turn up.
+            if best and best.kind == "decision-maker" and best.score >= 85 and not self.collect_all:
                 return
 
     def _google_queries(self) -> list[str]:
         title, town = self.row.title, self.town or ""
         queries = [f'"{title}" {town} "@gmail.com" OR "@yahoo.com" OR "@hotmail.com" OR "@outlook.com" OR "@aol.com"']
+        if self.known:
+            # Pages that publish an address the school is known by tend to list
+            # its other inboxes too: the best Deepen query, so it goes first.
+            queries.insert(0, " OR ".join(f'"{e}"' for e in sorted(self.known)[:3]))
         phones = _phone_variants(self.phone_digits, self.country)
         if phones:
             queries.append(" OR ".join(f'"{p}"' for p in phones))
@@ -1291,6 +1390,9 @@ class _Job:
 
     def _search_identity(self, text: str) -> bool:
         if self.phone_digits and self.phone_digits in re.sub(r"\D", "", text):
+            return True
+        # A page that publishes one of the school's known addresses is about it.
+        if self.known and any(e in text.lower() for e in self.known):
             return True
         if not self._relevant(text):
             return False

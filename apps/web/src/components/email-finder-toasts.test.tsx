@@ -128,6 +128,27 @@ describe('EmailFinderToasts', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent('via Galaxy A20e');
   });
 
+  it('shows the numbers a Phone Hunter find added, not an empty address', () => {
+    renderToasts([
+      find({
+        rowId: 'p1',
+        kind: 'phone',
+        email: '',
+        emailType: null,
+        confidence: null,
+        phones: ['+15127190123', '+15127190456'],
+        method: "Found on the site's own tap-to-call link (tigerdojo.com)",
+      }),
+    ]);
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent('More numbers found');
+    expect(notice).toHaveTextContent('+15127190123, +15127190456');
+    expect(notice).toHaveTextContent('2 new numbers');
+    expect(notice).toHaveTextContent("Method: Found on the site's own tap-to-call link");
+    // The email-only facts are not claimed for a phone find.
+    expect(notice).not.toHaveTextContent('confidence');
+  });
+
   it('stays dismissed after a reload', () => {
     const first = renderToasts([find({ rowId: 'x' })]);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));

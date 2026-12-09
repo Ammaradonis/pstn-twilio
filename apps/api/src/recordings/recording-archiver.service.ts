@@ -15,6 +15,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { ConfigService } from '@nestjs/config';
 import { RecordingStatus, type CallRecording } from '@prisma/client';
 
+import { backgroundJobsOff } from '../common/background-jobs';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { TwilioRecordingMediaError, TwilioService } from '../twilio/twilio.service';
@@ -43,6 +44,7 @@ export class RecordingArchiverService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    if (backgroundJobsOff('Recording archiver')) return;
     if (!this.storage.enabled) {
       this.logger.warn('R2 is not configured; recordings stay at Twilio.');
       return;

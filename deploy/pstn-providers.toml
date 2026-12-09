@@ -16,6 +16,7 @@
 #
 #     https://pstn-api.bestsoftphone.site/api/voipms/*
 #     https://pstn-api.bestsoftphone.site/api/telnyx/*
+#     https://pstn-api.bestsoftphone.site/api/costs/*   (every softphone's cost panel and Math House)
 #
 # Both processes share one Postgres schema and one Redis, so the durable call ledger,
 # the credential table and the bridge's event stream are common. The FreeSWITCH
@@ -42,6 +43,10 @@ kill_timeout = "10s"
   # The two carrier portals are the only consumers of this deployment.
   PSTN_VOIPMS_ENABLED = "true"
   PSTN_TELNYX_ENABLED = "true"
+  # The sweeps (follow-up and Meta-ad emails, bounce scans, the SMS campaign, the AI-call
+  # queue, the recording archiver, email-finder recovery) run on api.bestsoftphone.site.
+  # They hold no lock across deployments, so a second copy here could send twice.
+  BACKGROUND_JOBS_ENABLED = "false"
 
 [[vm]]
   cpu_kind = "shared"

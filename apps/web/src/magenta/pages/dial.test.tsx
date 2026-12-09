@@ -44,6 +44,8 @@ const push = vi.hoisted(() =>
   })),
 );
 
+// The cost panel has its own tests; it reads costs from the carrier-portal API.
+vi.mock('../../components/live-cost-panel', () => ({ LiveCostPanel: () => null }));
 vi.mock('../../lib/api-client', () => {
   class MockApiError extends Error {
     constructor(
@@ -80,6 +82,8 @@ vi.mock('../../lib/api-client', () => {
 // The Dial page's other panels are no part of this flow, and each one polls the API.
 vi.mock('../../components/ai-agent-panel', () => ({ AiAgentPanel: () => null }));
 vi.mock('../../components/email-finder-status', () => ({ EmailFinderStatus: () => null }));
+vi.mock('../../components/deepen-switch', () => ({ DeepenSwitch: () => null }));
+vi.mock('../../components/phone-hunter-switch', () => ({ PhoneHunterSwitch: () => null }));
 vi.mock('../../components/social-enrichment-button', () => ({
   SocialEnrichmentButton: () => null,
 }));

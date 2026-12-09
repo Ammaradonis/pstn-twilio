@@ -216,6 +216,11 @@ class GoogleFreeSearch:
     def enabled(self) -> bool:
         return self.daily_limit > 0
 
+    def has_spare(self, keep: float = 0.4) -> bool:
+        """Searches left today beyond the `keep` share of the daily limit, which
+        stays free for schools that have no address yet (Deepen asks first)."""
+        return self.enabled and self.cache.count(COUNTER) < self.daily_limit * (1 - keep)
+
     def paused_for(self) -> float:
         state = self.cache.get(STATE_NS, "google-pause") or {}
         return max(0.0, float(state.get("until", 0)) - time.time())

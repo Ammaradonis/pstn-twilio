@@ -22,6 +22,7 @@ import {
 } from '@pstn-twilio/shared';
 
 import { AuditService } from '../audit/audit.service';
+import { backgroundJobsOff } from '../common/background-jobs';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 
@@ -139,6 +140,7 @@ export class AiCallsService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
+    if (backgroundJobsOff('AI-call queue sweep')) return;
     this.sweepTimer = setInterval(() => void this.sweepQueues(), QUEUE_SWEEP_MS);
     this.sweepTimer.unref?.();
   }

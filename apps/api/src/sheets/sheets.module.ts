@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { ContactFormService } from './contact-form.service';
 import { EmailFinderService } from './email-finder.service';
+import { EmailSuppressionService } from './email-suppression.service';
 import { FbGroupsController, FbGroupsWorkerController } from './fb-groups.controller';
 import { FbGroupsService } from './fb-groups.service';
 import { FollowUpRenderer } from './follow-up-renderer.service';
@@ -37,6 +38,7 @@ import { SheetsService } from './sheets.service';
     SheetsConfig,
     SheetsService,
     SheetsTimezoneService,
+    EmailSuppressionService,
     GmailService,
     FollowUpRenderer,
     SheetsFollowUpService,

@@ -11,11 +11,12 @@
 
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 
+import { backgroundJobsOff } from '../common/background-jobs';
 import { PrismaService } from '../prisma/prisma.service';
 
 import { FollowUpRenderer } from './follow-up-renderer.service';
 import { SEQUENCE_LENGTH, sequenceDueAt } from './follow-up-sequences';
-import { GmailService } from './gmail.service';
+import { GmailBudgetError, GmailService, NoDeliverableRecipientError } from './gmail.service';
 import {
   extractEmails,
   joinRecipients,
@@ -36,6 +37,14 @@ function sameLead(
   );
 }
 
+type FinderLeadRow = {
+  input: unknown;
+  status: string;
+  email: string | null;
+  contactFormUrl: string | null;
+  researchComplete: boolean;
+};
+
 const SWEEP_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 4;
 const RETRY_DELAY_MS = 30 * 60_000;
@@ -48,6 +57,11 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SheetsFollowUpService.name);
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
+  /**
+   * The email finder's rows per tab, read once per sweep. Each push used to read
+   * every finder row of its tab (thousands on a big state) for every email.
+   */
+  private finderRows = new Map<string, Promise<FinderLeadRow[]>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -56,6 +70,7 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    if (backgroundJobsOff('Follow-up email sweep')) return;
     this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
     this.timer.unref?.();
   }
@@ -67,6 +82,7 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
   async sweep(now = new Date()): Promise<void> {
     if (this.running) return;
     this.running = true;
+    this.finderRows = new Map();
     try {
       await this.resolveResearch();
       await this.prisma.sheetsPushLog.updateMany({
@@ -91,7 +107,32 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`Follow-up sweep failed: ${(err as Error).message}`);
     } finally {
       this.running = false;
+      this.finderRows = new Map();
     }
+  }
+
+  /** Every finder row of one tab (any mode), read once per sweep. */
+  private tabFinderRows(userId: string, spreadsheetId: string, sheetTitle: string) {
+    const key = JSON.stringify([userId, spreadsheetId, sheetTitle]);
+    let rows = this.finderRows.get(key);
+    if (!rows) {
+      rows = this.prisma.emailFinderRow
+        .findMany({
+          where: { job: { userId, spreadsheetId, sheetTitle } },
+          select: {
+            input: true,
+            status: true,
+            email: true,
+            contactFormUrl: true,
+            researchComplete: true,
+          },
+        })
+        .then((r) => r ?? []);
+      // A failed read is not kept: the next push of the tab asks again.
+      rows.catch(() => this.finderRows.delete(key));
+      this.finderRows.set(key, rows);
+    }
+    return rows;
   }
 
   private async resolveResearch(): Promise<void> {
@@ -102,22 +143,11 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
       include: { connection: { select: { userId: true } } },
     });
     for (const log of waiting) {
-      const rows = await this.prisma.emailFinderRow.findMany({
-        where: {
-          job: {
-            userId: log.connection.userId,
-            spreadsheetId: log.spreadsheetId,
-            sheetTitle: log.sheetTitle,
-          },
-        },
-        select: {
-          input: true,
-          status: true,
-          email: true,
-          contactFormUrl: true,
-          researchComplete: true,
-        },
-      });
+      const rows = await this.tabFinderRows(
+        log.connection.userId,
+        log.spreadsheetId,
+        log.sheetTitle,
+      );
       const matches = rows.filter((r) => sameLead(r.input, log));
       // Every address any matching row found, so the follow-up goes to all of them.
       const recipients = matches
@@ -221,8 +251,13 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
         });
         return;
       }
-      // One email to every address: they all belong to the same school.
-      await this.gmail.send(log.connection.userId, log.emailTo!, email.subject, email.body);
+      // One email for every address (the best in To, the rest in Bcc): they
+      // all belong to the same school.
+      await this.gmail.send(log.connection.userId, log.emailTo!, email.subject, email.body, {
+        source: 'follow-up',
+        refId: log.id,
+        step: email.step,
+      });
       const sentAt = new Date();
       const next = email.step + 1;
       await this.prisma.sheetsPushLog.update({
@@ -249,6 +284,28 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
       );
     } catch (err) {
       const message = (err as Error).message.slice(0, 500);
+      if (err instanceof GmailBudgetError) {
+        // Not a failure: the day's sending budget is spent. Same email, later,
+        // and the claim's attempt is given back.
+        await this.prisma.sheetsPushLog.update({
+          where: { id: log.id },
+          data: {
+            emailStatus: 'PENDING',
+            emailDueAt: err.retryAt,
+            emailAttempts: log.emailAttempts,
+            emailError: message,
+          },
+        });
+        return;
+      }
+      if (err instanceof NoDeliverableRecipientError) {
+        await this.prisma.sheetsPushLog.update({
+          where: { id: log.id },
+          data: { emailStatus: 'BOUNCED', emailError: message },
+        });
+        this.logger.log(`Follow-up sequence for push ${log.id} stopped: ${message}`);
+        return;
+      }
       const attempts = log.emailAttempts + 1;
       await this.prisma.sheetsPushLog.update({
         where: { id: log.id },
@@ -282,20 +339,14 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
   }): Promise<string> {
     const current = log.emailTo ?? '';
     try {
-      const rows = await this.prisma.emailFinderRow.findMany({
-        where: {
-          status: 'FOUND',
-          email: { not: null },
-          job: {
-            userId: log.connection.userId,
-            spreadsheetId: log.spreadsheetId,
-            sheetTitle: log.sheetTitle,
-          },
-        },
-        select: { input: true, email: true },
-      });
-      const found = (rows ?? [])
-        .filter((r) => sameLead(r.input, log))
+      const rows = await this.tabFinderRows(
+        log.connection.userId,
+        log.spreadsheetId,
+        log.sheetTitle,
+      );
+      // FOUND rows of any mode: the address hunt's, and Deepen's extra addresses.
+      const found = rows
+        .filter((r) => r.status === 'FOUND' && r.email && sameLead(r.input, log))
         .flatMap((r) => extractEmails(r.email));
       const merged = mergeRecipients(extractEmails(current), found);
       return merged.length > extractEmails(current).length ? joinRecipients(merged)! : current;

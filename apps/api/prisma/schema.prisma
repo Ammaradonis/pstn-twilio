@@ -128,6 +128,8 @@ model User {
   smsCampaign         SmsCampaign?
   smsCampaignSends    SmsCampaignSend[]
   metaAdOutreach      MetaAdOutreach[]
+  emailSendLogs       EmailSendLog[]
+  emailSuppressions   EmailSuppression[]
   softphoneSettings   SoftphoneSettings?
   softphoneDevices    SoftphoneDevice[]
   softphoneCalls      SoftphoneCall[]
@@ -510,6 +512,7 @@ model SheetsPushLog {
   timeZone        String    @map("time_zone")
   schoolName      String?   @map("school_name")
   // NONE | PENDING | SENDING | SENT | FAILED | CANCELLED | MANUAL (contact form, sent by hand)
+  // | REPLIED | BOUNCED (every address bounced, see EmailSuppression)
   emailStatus     String    @default("NONE") @map("email_status")
   emailTo         String?   @map("email_to")
   // Status key of the follow-up sequence (templates/sequences/<key>.txt).
@@ -578,6 +581,9 @@ model EmailFinderRow {
   // All found addresses, comma-separated, best first (e.g. "info@bjc.com, owner@school.com").
   email            String?   @db.VarChar(2000)
   emailType        String?   @map("email_type")
+  // Phone Hunter: the numbers found beyond the row's phoneNumber, comma-separated
+  // in E.164 (+16672206726), at most one morePhoneNumbers cell's worth (10).
+  phones           String?   @db.VarChar(2000)
   confidence       Int?
   sourceUrl        String?   @map("source_url")
   decisionMaker    String?   @map("decision_maker")
@@ -706,7 +712,7 @@ model MetaAdOutreach {
   schoolTitle   String    @map("school_title")
   // schoolKey(title, facebookUrl) as the filter uses it: one sequence per school per tab.
   schoolKey     String    @map("school_key")
-  // WAITING_EMAIL | PENDING | SENDING | SENT | REPLIED | FAILED | SKIPPED
+  // WAITING_EMAIL | PENDING | SENDING | SENT | REPLIED | FAILED | SKIPPED | BOUNCED
   status        String    @default("WAITING_EMAIL")
   emailTo       String?   @map("email_to")
   // The school's sheet row by normalized header, read when the sequence was planned.
@@ -735,6 +741,54 @@ model MetaAdOutreach {
   @@index([status, dueAt], map: "meta_ad_outreach_due_idx")
   @@index([spreadsheetId, sheetId], map: "meta_ad_outreach_tab_idx")
   @@map("meta_ad_outreach")
+}
+
+// One row per Gmail message the outreach sweeps sent (follow-up and Meta-ad
+// sequences). The rolling 24-hour sum of `recipients` is the Gmail recipient
+// budget (GmailService), so a day's sends never run into Google's own limit.
+model EmailSendLog {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  // follow-up | meta-ad
+  source         String
+  // sheets_push_logs.id or meta_ad_outreach.id
+  refId          String?  @map("ref_id")
+  step           Int?
+  // The To: address; the rest of the school's addresses went as Bcc.
+  toAddress      String   @map("to_address")
+  bcc            String?
+  recipients     Int
+  gmailMessageId String?  @map("gmail_message_id")
+  sentAt         DateTime @default(now()) @map("sent_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, sentAt])
+  @@map("email_send_logs")
+}
+
+// Addresses that hard-bounced (a delivery-failure notice in the connected
+// Gmail inbox). Outreach never sends to them again and the email finder never
+// writes them back into a sheet. Delete a row to allow an address again.
+model EmailSuppression {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  // Lowercase.
+  address        String
+  // The bounce's own words, e.g. "550 5.1.1 The email account does not exist".
+  reason         String?
+  // Enhanced status code, e.g. 5.1.1.
+  statusCode     String?  @map("status_code")
+  // bounce
+  source         String   @default("bounce")
+  gmailMessageId String?  @map("gmail_message_id")
+  bouncedAt      DateTime @default(now()) @map("bounced_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, address])
+  @@map("email_suppressions")
 }
 
 // ---------------------------------------------------------------------------

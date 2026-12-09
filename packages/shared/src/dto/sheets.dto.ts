@@ -24,6 +24,36 @@ export interface SheetDialRowDto {
   status: string;
 }
 
+/**
+ * The header the Phone Hunter writes into every sheet of "U.S. Conquest": the
+ * numbers it finds beyond the one Google's Business Profile carries (up to
+ * MORE_PHONE_NUMBERS_LIMIT per cell, comma-separated like the email column).
+ */
+export const MORE_PHONE_NUMBERS_HEADER = 'morePhoneNumbers';
+
+/** How many numbers one morePhoneNumbers cell may hold. */
+export const MORE_PHONE_NUMBERS_LIMIT = 10;
+
+/** One tab of the "morePhoneNumbers" column sweep. */
+export interface SheetsMorePhoneNumbersTabDto {
+  sheetTitle: string;
+  /** Column letter the header is in, or null when the tab has no data. */
+  column: string | null;
+  /** True when this call wrote the header; false when it was already there. */
+  created: boolean;
+  /** Why the tab was left alone, when it was. */
+  skipped: string | null;
+}
+
+/** Result of adding morePhoneNumbers to every tab of "U.S. Conquest". */
+export interface SheetsMorePhoneNumbersDto {
+  spreadsheetId: string;
+  spreadsheetName: string;
+  tabs: SheetsMorePhoneNumbersTabDto[];
+  /** Tabs whose header this call added. */
+  created: number;
+}
+
 /** Every row of a tab that has a phone number, in sheet order. */
 export interface SheetDialListDto {
   sheetTitle: string;
@@ -63,7 +93,9 @@ export type SheetsEmailStatus =
   | 'CANCELLED'
   | 'MANUAL'
   // The lead wrote back, so the rest of the sequence was not sent.
-  | 'REPLIED';
+  | 'REPLIED'
+  // Every address of the lead hard-bounced, so the rest was not sent.
+  | 'BOUNCED';
 
 /** Response from the push endpoint. */
 export interface SheetsStatusDto {
@@ -153,6 +185,12 @@ export interface EmailFinderFindDto {
   method: string | null;
   sourceUrl: string | null;
   foundAt: string;
+  /** Deepen: more addresses for a school that already had one. */
+  extra?: boolean;
+  /** Phone Hunter: the numbers it added to the row's morePhoneNumbers cell. */
+  phones?: string[];
+  /** Which hunt produced this find: an address (default) or more numbers. */
+  kind?: 'email' | 'phone';
 }
 
 export interface EmailFinderStatusDto {
@@ -176,6 +214,55 @@ export interface EmailFinderStatusDto {
   recentFinds?: EmailFinderFindDto[];
   /** Profile mode: rows whose school published something a sentence can use. */
   withProfile?: number;
+  /** Deepen mode's own figures (found = rows that gained an address). */
+  deepen?: EmailFinderDeepenDto;
+  /** Phone Hunter's own figures (found = rows that gained a number). */
+  phones?: EmailFinderPhonesDto;
+}
+
+/**
+ * Phone Hunter (mode PHONE). It hunts the numbers a school publishes beyond the
+ * one Google's Business Profile already gave the sheet: the front desk, the
+ * owner's mobile, a second branch, a WhatsApp line. Every number is written into
+ * the tab's morePhoneNumbers column, at most one cell's worth (10) per row.
+ */
+export interface EmailFinderPhonesDto {
+  /** Rows of the tab whose hunt has finished. */
+  rowsDone: number;
+  /** New numbers written into the morePhoneNumbers column. */
+  numbersAdded: number;
+  /** Rows whose hunt found nothing beyond the numbers already on the row. */
+  withoutNewNumbers: number;
+  /** Rows skipped: the cell already holds the limit (10). */
+  full: number;
+  /** Rows skipped: nothing to search with (no name, site, social or phone). */
+  nothingToSearch: number;
+  /** The most numbers one cell may hold. */
+  cellLimit: number;
+  /** Rows of other finder jobs queued ahead (a phone hunt yields to them). */
+  waitingBehind: number;
+}
+
+export interface EmailFinderDeepenDto {
+  /** Rows skipped: the collect-every-address engine already researched them. */
+  alreadyDeep: number;
+  /** Rows skipped: no address yet (the normal email finder's job). */
+  noAddress: number;
+  /** New addresses Deepen found for this tab. */
+  addressesAdded: number;
+  /** Rows of other finder jobs queued ahead (Deepen yields to them). */
+  waitingBehind: number;
+}
+
+/** Addresses outreach no longer emails because they hard-bounced. */
+export interface EmailBouncesDto {
+  total: number;
+  recent: {
+    address: string;
+    reason: string | null;
+    statusCode: string | null;
+    bouncedAt: string;
+  }[];
 }
 
 // ---------------------------------------------------------------------------
