@@ -9,8 +9,8 @@ import type { RealtimeService } from '../realtime/realtime.service';
 import type { RedisService } from '../redis/redis.service';
 
 import { EmailFinderService, fingerprint, type FinderRowInput } from './email-finder.service';
-import { findColumns, type SheetsService } from './sheets.service';
 import { resolveTimeZone } from './sheets-timezone.service';
+import { findColumns, type SheetsService } from './sheets.service';
 import {
   appendPhones,
   cleanPhoneE164,
@@ -20,6 +20,7 @@ import {
   phoneE164,
   stripCountryCode,
 } from './sheets.util';
+import { openSpreadsheetAs } from './test-doubles';
 
 // ── the numbers themselves ───────────────────────────────────────────────────
 
@@ -203,6 +204,7 @@ describe('Phone Hunter results', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('test'),
       fetchTabs: vi.fn().mockResolvedValue([{ title: 'Texas', sheetId: 1, columnCount: 26 }]),
       fetchRows: vi.fn().mockResolvedValue(sheetRows),
@@ -273,6 +275,7 @@ describe('Phone Hunter queue', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('test'),
       fetchRows: vi.fn().mockResolvedValue(sheetRows),
       fetchTabs: vi.fn().mockResolvedValue([{ title: 'Texas', sheetId: 1, columnCount: 26 }]),
@@ -326,6 +329,7 @@ describe('Phone Hunter queue', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('test'),
       // A header but no rows: the switch can be flipped before there is
       // anything to hunt, and the column still gets created.
@@ -343,7 +347,7 @@ describe('Phone Hunter queue', () => {
     await finder.start('u1', 'ss1', 'Texas', 'PHONE');
     expect(prisma.emailFinderJob.update).toHaveBeenCalledWith({
       where: { id: 'job-phone' },
-      data: { status: 'RUNNING', finishedAt: null },
+      data: { status: 'RUNNING', finishedAt: null, note: null },
     });
   });
 });

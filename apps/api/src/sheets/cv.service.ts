@@ -17,6 +17,14 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { SheetsService } from './sheets.service';
 
+/**
+ * The CV lives in the job portal's Drive, so every Drive call here uses that
+ * community's Google account (aalkheder94@gmail.com) whatever page or job asked
+ * for the PDF — the martial-arts account has no CV folder and no business
+ * exporting one of its files into a job application.
+ */
+const CV_PORTAL = 'magenta' as const;
+
 const DRIVE = 'https://www.googleapis.com/drive/v3/files';
 /** The folder the CV documents live in. */
 const CV_FOLDER = 'CV';
@@ -45,6 +53,9 @@ interface DriveFile {
 /** A Google Doc name Drive will accept, with the ".CV" the operator uses. */
 export function cvDocName(title: string): string {
   const clean = title
+    // Control characters are what makes Drive refuse a name; replacing them is
+    // the point, so the range is deliberate.
+    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     // Drive refuses a slash in a name, and a business called "A / B" is one name.
     .replace(/[/\\]/g, '-')
@@ -148,7 +159,7 @@ export class CvService {
   ): Promise<DriveFile | null> {
     const template = await this.findDoc(userId, CV_TEMPLATE, folderId);
     if (!template) return null;
-    const token = await this.sheets.getAccessToken(userId);
+    const token = await this.sheets.getAccessToken(userId, CV_PORTAL);
     const res = await fetch(
       `${DRIVE}/${encodeURIComponent(template.id)}/copy?fields=id,name,modifiedTime`,
       {
@@ -174,7 +185,7 @@ export class CvService {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const token = await this.sheets.getAccessToken(userId);
+    const token = await this.sheets.getAccessToken(userId, CV_PORTAL);
     const res = await fetch(
       `${DRIVE}/${encodeURIComponent(doc.id)}/export?mimeType=application/pdf`,
       { headers: { Authorization: `Bearer ${token}` } },
@@ -193,7 +204,7 @@ export class CvService {
   }
 
   private async list(userId: string, q: string, fields: string): Promise<DriveFile[]> {
-    const token = await this.sheets.getAccessToken(userId);
+    const token = await this.sheets.getAccessToken(userId, CV_PORTAL);
     const url = new URL(DRIVE);
     url.searchParams.set('q', q);
     url.searchParams.set('fields', fields);

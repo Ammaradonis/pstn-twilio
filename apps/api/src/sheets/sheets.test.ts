@@ -311,9 +311,43 @@ describe('email templates', () => {
   });
 });
 
-describe('Sheets OAuth client', () => {
+describe('Sheets OAuth clients', () => {
   const configWith = (env: Record<string, string>) =>
     new SheetsConfig({ get: (key: string) => env[key] } as unknown as ConfigService);
+
+  it('gives each portal its own client instead of switching the whole app', () => {
+    const cfg = configWith({
+      GOOGLE_CLOUD_CLIENT_ID: 'martial-client',
+      GOOGLE_CLOUD_CLIENT_SECRET: 'martial-secret',
+      GOOGLE_CLOUD_ACCOUNT_EMAIL: 'ammar.webalchemist@gmail.com',
+      GOOGLE_MAGENTA_PROJECT_ID: 'magenta-softphone',
+      GOOGLE_MAGENTA_CLIENT_ID: 'job-client',
+      GOOGLE_MAGENTA_CLIENT_SECRET: 'job-secret',
+      GOOGLE_MAGENTA_ACCOUNT_EMAIL: 'aalkheder94@gmail.com',
+      GOOGLE_MAGENTA_SHEETS_OAUTH_REDIRECT_URI:
+        'https://api.bestsoftphone.site/webhooks/google-sheets/oauth/callback',
+      TOKEN_ENCRYPTION_KEY: 'k',
+      JWT_SECRET: 'j',
+    });
+
+    // The martial-arts account keeps its own project: connecting the job portal
+    // must not take it over (that is what lost the first account's token).
+    expect(cfg.client('default')).toMatchObject({
+      label: 'Martial Arts',
+      clientId: 'martial-client',
+      clientSecret: 'martial-secret',
+      expectedEmail: 'ammar.webalchemist@gmail.com',
+    });
+    expect(cfg.client('magenta')).toMatchObject({
+      label: 'Job Portal',
+      clientId: 'job-client',
+      clientSecret: 'job-secret',
+      projectId: 'magenta-softphone',
+      expectedEmail: 'aalkheder94@gmail.com',
+    });
+    expect(cfg.isConfigured('default')).toBe(true);
+    expect(cfg.isConfigured('magenta')).toBe(true);
+  });
 
   it('uses GOOGLE_CLOUD_CLIENT_*, never the retired GOOGLE_CLIENT_* pair', () => {
     const cfg = configWith({
@@ -322,77 +356,63 @@ describe('Sheets OAuth client', () => {
       TOKEN_ENCRYPTION_KEY: 'k',
       JWT_SECRET: 'j',
     });
-    expect(cfg.googleClientId).toBeUndefined();
-    expect(cfg.missing()).toEqual(['GOOGLE_CLOUD_CLIENT_ID', 'GOOGLE_CLOUD_CLIENT_SECRET']);
-    expect(cfg.isConfigured()).toBe(false);
+    expect(cfg.client('default').clientId).toBeUndefined();
+    expect(cfg.missing('default')).toEqual([
+      'GOOGLE_CLOUD_CLIENT_ID',
+      'GOOGLE_CLOUD_CLIENT_SECRET',
+      'GOOGLE_CLOUD_ACCOUNT_EMAIL',
+    ]);
+    expect(cfg.isConfigured('default')).toBe(false);
   });
 
-  it('is ready once its own client is set', () => {
+  it('is ready once its own client is set, with the shared callback', () => {
     const cfg = configWith({
       GOOGLE_CLOUD_CLIENT_ID: 'sheets-client',
       GOOGLE_CLOUD_CLIENT_SECRET: 'sheets-secret',
+      GOOGLE_CLOUD_ACCOUNT_EMAIL: 'ammar.webalchemist@gmail.com',
       TOKEN_ENCRYPTION_KEY: 'k',
       JWT_SECRET: 'j',
       TWILIO_WEBHOOK_BASE_URL: 'https://api.bestsoftphone.site/',
     });
-    expect(cfg.isConfigured()).toBe(true);
-    expect(cfg.googleClientId).toBe('sheets-client');
-    expect(cfg.oauthRedirectUri).toBe(
+    expect(cfg.isConfigured('default')).toBe(true);
+    expect(cfg.client('default').clientId).toBe('sheets-client');
+    expect(cfg.client('default').redirectUri).toBe(
       'https://api.bestsoftphone.site/webhooks/google-sheets/oauth/callback',
     );
-  });
-
-  it('hands the whole job to the magenta project once either half of its pair is set', () => {
-    const cfg = configWith({
-      GOOGLE_CLOUD_CLIENT_ID: 'old-client',
-      GOOGLE_CLOUD_CLIENT_SECRET: 'old-secret',
-      GOOGLE_MAGENTA_PROJECT_ID: 'magenta-softphone',
-      GOOGLE_MAGENTA_CLIENT_ID: 'magenta-client',
-      GOOGLE_MAGENTA_CLIENT_SECRET: 'magenta-secret',
-      GOOGLE_MAGENTA_ACCOUNT_EMAIL: 'aalkheder94@gmail.com',
-      GOOGLE_MAGENTA_SHEETS_OAUTH_REDIRECT_URI:
-        'https://api.bestsoftphone.site/webhooks/google-sheets/oauth/callback',
-      TOKEN_ENCRYPTION_KEY: 'k',
-      JWT_SECRET: 'j',
-    });
-    expect(cfg.usesMagentaClient).toBe(true);
-    expect(cfg.clientName).toBe('magenta');
-    expect(cfg.googleClientId).toBe('magenta-client');
-    expect(cfg.googleClientSecret).toBe('magenta-secret');
-    expect(cfg.googleProjectId).toBe('magenta-softphone');
-    expect(cfg.googleAccountEmail).toBe('aalkheder94@gmail.com');
-    expect(cfg.oauthRedirectUri).toBe(
-      'https://api.bestsoftphone.site/webhooks/google-sheets/oauth/callback',
-    );
-    expect(cfg.isConfigured()).toBe(true);
   });
 
   // A magenta id paired with the old secret is the one misconfiguration Google
   // only reports as invalid_client, so the pair must never be mixed.
-  it('reports a half-filled magenta block instead of borrowing the old secret', () => {
+  it('reports a half-filled magenta block instead of borrowing the other secret', () => {
     const cfg = configWith({
-      GOOGLE_CLOUD_CLIENT_ID: 'old-client',
-      GOOGLE_CLOUD_CLIENT_SECRET: 'old-secret',
-      GOOGLE_MAGENTA_CLIENT_ID: 'magenta-client',
+      GOOGLE_CLOUD_CLIENT_ID: 'martial-client',
+      GOOGLE_CLOUD_CLIENT_SECRET: 'martial-secret',
+      GOOGLE_CLOUD_ACCOUNT_EMAIL: 'ammar.webalchemist@gmail.com',
+      GOOGLE_MAGENTA_CLIENT_ID: 'job-client',
+      GOOGLE_MAGENTA_ACCOUNT_EMAIL: 'aalkheder94@gmail.com',
       TOKEN_ENCRYPTION_KEY: 'k',
       JWT_SECRET: 'j',
     });
-    expect(cfg.googleClientId).toBe('magenta-client');
-    expect(cfg.googleClientSecret).toBeUndefined();
-    expect(cfg.missing()).toEqual(['GOOGLE_MAGENTA_CLIENT_SECRET']);
-    expect(cfg.isConfigured()).toBe(false);
+    expect(cfg.client('magenta').clientId).toBe('job-client');
+    expect(cfg.client('magenta').clientSecret).toBeUndefined();
+    expect(cfg.missing('magenta')).toEqual(['GOOGLE_MAGENTA_CLIENT_SECRET']);
+    expect(cfg.isConfigured('magenta')).toBe(false);
+    // The default account is untouched by the half-filled job-portal block.
+    expect(cfg.isConfigured('default')).toBe(true);
   });
 
-  it('keeps the original project when the magenta block is empty', () => {
+  it('leaves the job portal unconnected when its block is empty', () => {
     const cfg = configWith({
-      GOOGLE_CLOUD_CLIENT_ID: 'old-client',
-      GOOGLE_CLOUD_CLIENT_SECRET: 'old-secret',
+      GOOGLE_CLOUD_CLIENT_ID: 'martial-client',
+      GOOGLE_CLOUD_CLIENT_SECRET: 'martial-secret',
+      GOOGLE_CLOUD_ACCOUNT_EMAIL: 'ammar.webalchemist@gmail.com',
       TOKEN_ENCRYPTION_KEY: 'k',
       JWT_SECRET: 'j',
     });
-    expect(cfg.clientName).toBe('default');
-    expect(cfg.googleClientId).toBe('old-client');
-    expect(cfg.googleAccountEmail).toBeUndefined();
+    expect(cfg.isConfigured('default')).toBe(true);
+    expect(cfg.isConfigured('magenta')).toBe(false);
+    expect(cfg.missing('magenta')).toContain('GOOGLE_MAGENTA_CLIENT_ID');
+    expect(cfg.client('magenta').expectedEmail).toBeUndefined();
   });
 
   it('refuses a connect that picked another Google account', () => {
@@ -413,6 +433,17 @@ describe('Sheets OAuth client', () => {
       'Google access was revoked, expired, or belongs to a different OAuth client. Reconnect in Settings → Google Sheets & Gmail.';
     expect(tokenFailureMessage('unauthorized_client', 'Unauthorized', 401)).toBe(reconnect);
     expect(tokenFailureMessage('invalid_grant', 'Bad Request', 400)).toBe(reconnect);
+    // With two connections, the message names the one to reconnect.
+    expect(
+      tokenFailureMessage(
+        'invalid_grant',
+        'Bad Request',
+        400,
+        'the Job Portal account (aalkheder94@gmail.com)',
+      ),
+    ).toBe(
+      'Google access was revoked, expired, or belongs to a different OAuth client. Reconnect the Job Portal account (aalkheder94@gmail.com) in Settings → Google Sheets & Gmail.',
+    );
     expect(tokenFailureMessage('invalid_client', 'Unauthorized', 401)).toBe(
       'Google token request failed: Unauthorized',
     );

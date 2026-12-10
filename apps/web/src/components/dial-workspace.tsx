@@ -4,6 +4,7 @@ import {
   type CallStatusTag,
   type LastDialDto,
   type OutboundCallPreparationDto,
+  type SheetsPortal,
 } from '@pstn-twilio/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -347,11 +348,15 @@ export function DialWorkspace({
   const browserRecording = latestRecording?.direction === 'outbound' ? latestRecording : null;
 
   // Google Sheets target for post-call status pushes, remembered across visits.
+  // The list and the remembered tab belong to the page's Google account: the
+  // /magenta job portal works the job-portal account, every other Dial page the
+  // martial-arts one.
+  const sheetPortal: SheetsPortal = provider.key === 'magenta' ? 'magenta' : 'default';
   const [spreadsheetId, setSpreadsheetId] = useState<string | null>(
-    () => readPersistedSpreadsheet().spreadsheetId,
+    () => readPersistedSpreadsheet(sheetPortal).spreadsheetId,
   );
   const [sheetTitle, setSheetTitle] = useState<string | null>(
-    () => readPersistedSpreadsheet().sheetTitle,
+    () => readPersistedSpreadsheet(sheetPortal).sheetTitle,
   );
   // The outbound call in progress, and the status panels (see CallPanel).
   const outboundCallRef = useRef<Omit<CallPanel, 'endedAt'> | null>(null);
@@ -1409,6 +1414,7 @@ export function DialWorkspace({
         <SpreadsheetPicker
           spreadsheetId={spreadsheetId}
           sheetTitle={sheetTitle}
+          portal={sheetPortal}
           onSpreadsheetChange={(id) => {
             setSpreadsheetId(id);
             setSheetTitle(null);

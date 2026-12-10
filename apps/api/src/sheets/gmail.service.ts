@@ -1,9 +1,10 @@
 /**
  * GmailService
  *
- * Sends the follow-up emails from the connected Google account (the same
- * grant as Sheets, with the gmail.send scope). The text comes from the
- * follow-up sequences (follow-up-renderer.service.ts).
+ * Sends the follow-up emails from the Google account the push belongs to (the
+ * same grant as Sheets, with the gmail.send scope): the martial-arts account for
+ * everything, the job portal's account for job applications. The text comes from
+ * the follow-up sequences (follow-up-renderer.service.ts).
  *
  * A school can have several addresses. They get ONE message: the first (best)
  * address in To, the others in Bcc, so nobody sees who else got it and a copy
@@ -19,6 +20,7 @@
 
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { SheetsPortal } from '@pstn-twilio/shared';
 
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -35,6 +37,19 @@ export const WORKSPACE_DAILY_RECIPIENTS = 1800;
 const QUOTA_PAUSE_MS = 60 * 60_000;
 
 export type SendSource = 'follow-up' | 'meta-ad';
+
+/** Which sequence a send belongs to, and the Google account that sends it. */
+export interface SendLog {
+  source: SendSource;
+  refId?: string;
+  step?: number;
+  /**
+   * The account the message goes out from: the one whose push or outreach row
+   * this is. Job applications use the job portal's account, everything else the
+   * martial-arts one.
+   */
+  portal?: SheetsPortal;
+}
 
 /** The day's recipient budget can't take this message yet. Not a failure: try again at `retryAt`. */
 export class GmailBudgetError extends Error {
@@ -58,7 +73,7 @@ export class NoDeliverableRecipientError extends Error {
 @Injectable()
 export class GmailService {
   private readonly logger = new Logger(GmailService.name);
-  /** Google said "limit exceeded": no sends for the user until then. */
+  /** Google said "limit exceeded": no sends for that account until then. */
   private readonly pausedUntil = new Map<string, number>();
 
   constructor(
@@ -71,16 +86,17 @@ export class GmailService {
   /**
    * Returns Gmail's message id. `to` may list several addresses: "a@x.com, b@y.com";
    * the first goes in To, the rest in Bcc. `log` names the sequence and step
-   * the message belongs to, for the send log.
+   * the message belongs to, for the send log — and the account that sends it.
    */
   async send(
     userId: string,
     to: string,
     subject: string,
     body: string,
-    log?: { source: SendSource; refId?: string; step?: number },
+    log?: SendLog,
     attachment?: MailAttachment,
   ): Promise<string> {
+    const portal = log?.portal ?? 'default';
     // Validates the list (one address per part, nothing else in the header).
     encodeMessage(to, subject, body, attachment);
     const all = extractEmails(to);
@@ -90,9 +106,9 @@ export class GmailService {
     if (bounced.length) {
       this.logger.log(`Not sending to ${bounced.join(', ')}: bounced before.`);
     }
-    await this.checkBudget(userId, recipients.length);
+    await this.checkBudget(userId, portal, recipients.length);
 
-    const token = await this.sheets.getAccessToken(userId);
+    const token = await this.sheets.getAccessToken(userId, portal);
     const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -108,7 +124,7 @@ export class GmailService {
       const message = json.error?.message ?? `HTTP ${res.status}`;
       if (isQuotaError(res.status, message, json.error?.errors)) {
         const retryAt = new Date(retryAfterFrom(message) ?? Date.now() + QUOTA_PAUSE_MS);
-        this.pausedUntil.set(userId, retryAt.getTime());
+        this.pausedUntil.set(`${userId}|${portal}`, retryAt.getTime());
         throw new GmailBudgetError(`Gmail's sending limit was reached: ${message}`, retryAt);
       }
       throw new Error(`Gmail send failed: ${message}`);
@@ -122,11 +138,16 @@ export class GmailService {
    * since `since`. Null when the connection can't read mail (connected before
    * reply checks existed).
    */
-  async hasReplyFrom(userId: string, addresses: string, since: Date): Promise<boolean | null> {
+  async hasReplyFrom(
+    userId: string,
+    addresses: string,
+    since: Date,
+    portal: SheetsPortal = 'default',
+  ): Promise<boolean | null> {
     const from = extractEmails(addresses);
     if (from.length === 0) return false;
-    if (!(await this.sheets.hasScope(userId, GMAIL_READ_SCOPE))) return null;
-    const token = await this.sheets.getAccessToken(userId);
+    if (!(await this.sheets.hasScope(userId, GMAIL_READ_SCOPE, portal))) return null;
+    const token = await this.sheets.getAccessToken(userId, portal);
     // {a b} is Gmail search's "either of these".
     const senders =
       from.length === 1 ? `from:${from[0]}` : `{${from.map((a) => `from:${a}`).join(' ')}}`;
@@ -145,24 +166,32 @@ export class GmailService {
 
   // ── Recipient budget ──────────────────────────────────────────────────────
 
-  /** Recipients a day for this user: GMAIL_DAILY_RECIPIENT_LIMIT, else by account type. */
-  async dailyLimit(userId: string): Promise<number> {
+  /**
+   * Recipients a day: GMAIL_DAILY_RECIPIENT_LIMIT, else by the sending account's
+   * type. Both accounts send, so the limit is the one of the account that sends.
+   */
+  async dailyLimit(userId: string, portal: SheetsPortal = 'default'): Promise<number> {
     const configured = Number(this.config?.get<string>('GMAIL_DAILY_RECIPIENT_LIMIT'));
     if (Number.isFinite(configured) && configured > 0) return Math.floor(configured);
     const conn = await this.prisma?.googleSheetsConnection
-      .findUnique({ where: { userId }, select: { googleEmail: true } })
+      .findUnique({ where: { userId_portal: { userId, portal } }, select: { googleEmail: true } })
       .catch(() => null);
     return isConsumerGmail(conn?.googleEmail)
       ? CONSUMER_DAILY_RECIPIENTS
       : WORKSPACE_DAILY_RECIPIENTS;
   }
 
-  /** Recipients sent in the last 24 hours, the limit, and the sends that make it up. */
+  /**
+   * Recipients sent in the last 24 hours, the limit, and the sends that make it
+   * up. The log counts both accounts, which is the safe direction: an account is
+   * never pushed past its own limit because the other one had room.
+   */
   async budget(
     userId: string,
     now = new Date(),
+    portal: SheetsPortal = 'default',
   ): Promise<{ used: number; limit: number; sends: { sentAt: Date; recipients: number }[] }> {
-    const limit = await this.dailyLimit(userId);
+    const limit = await this.dailyLimit(userId, portal);
     if (!this.prisma?.emailSendLog) return { used: 0, limit, sends: [] };
     const sends = await this.prisma.emailSendLog.findMany({
       where: { userId, sentAt: { gt: new Date(now.getTime() - DAY_MS) } },
@@ -172,14 +201,19 @@ export class GmailService {
     return { used: sends.reduce((n, s) => n + s.recipients, 0), limit, sends };
   }
 
-  private async checkBudget(userId: string, needed: number, now = new Date()): Promise<void> {
-    const paused = this.pausedUntil.get(userId);
+  private async checkBudget(
+    userId: string,
+    portal: SheetsPortal,
+    needed: number,
+    now = new Date(),
+  ): Promise<void> {
+    const paused = this.pausedUntil.get(`${userId}|${portal}`);
     if (paused && paused > now.getTime()) {
       throw new GmailBudgetError("Gmail's sending limit was reached; waiting.", new Date(paused));
     }
     let state: Awaited<ReturnType<GmailService['budget']>>;
     try {
-      state = await this.budget(userId, now);
+      state = await this.budget(userId, now, portal);
     } catch (err) {
       // The log is unreadable: sending blind could cross Google's limit, and
       // that locks the account for a day. Wait a little instead.
@@ -213,7 +247,7 @@ export class GmailService {
     userId: string,
     recipients: string[],
     gmailMessageId: string | null,
-    log?: { source: SendSource; refId?: string; step?: number },
+    log?: SendLog,
   ): Promise<void> {
     if (!this.prisma?.emailSendLog) return;
     try {

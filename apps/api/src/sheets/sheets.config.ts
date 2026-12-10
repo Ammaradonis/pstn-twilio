@@ -1,24 +1,29 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { SheetsPortal } from '@pstn-twilio/shared';
 
 /**
- * Sheets/Gmail settings, and one of two OAuth clients:
+ * Sheets/Gmail settings and the two OAuth clients behind them.
  *
- *  - `GOOGLE_MAGENTA_*` — the dedicated project on aalkheder94@gmail.com. Set
- *    either half of its pair and it is the client behind every Sheet write,
- *    Gmail send and Docs read.
- *  - `GOOGLE_CLOUD_*` — the original project (local-gmail-510114), used when
- *    the magenta block is empty.
+ * A refresh token belongs to the OAuth client that issued it, so each portal has
+ * its own client as well as its own account:
  *
- * The magenta pair is atomic on purpose: a half-filled block is reported as
- * missing instead of being mixed with the other client's secret, which Google
- * rejects with `invalid_client` and a far less obvious message. A refresh token
- * belongs to the client that issued it, so switching clients costs exactly one
- * reconnect in Settings → Google Sheets & Gmail.
+ *  - `default` — `GOOGLE_CLOUD_*` (project local-gmail-510114), reserved for
+ *    ammar.webalchemist@gmail.com: the martial-arts workbooks, U.S. Conquest,
+ *    the UK sheet.
+ *  - `magenta` — `GOOGLE_MAGENTA_*`, reserved for aalkheder94@gmail.com: the
+ *    /magenta job portal, its workbook, the CV in its Drive and the
+ *    job-application emails.
+ *
+ * Each pair is atomic on purpose: a half-filled block is reported as missing
+ * instead of being mixed with the other client's secret, which Google rejects
+ * with `invalid_client` and a far less obvious message. A portal whose client is
+ * not set stays disconnected and says which variable is missing; it never falls
+ * back to the other portal's client, because the token would not work there.
  *
  * Whichever client is in use needs the Sheets, Drive, Gmail and Docs APIs
- * enabled and the redirect URI below registered on it. The retired
- * `GOOGLE_CLIENT_*` pair is ignored.
+ * enabled and its redirect URI registered on it. The retired `GOOGLE_CLIENT_*`
+ * pair is ignored.
  */
 @Injectable()
 export class SheetsConfig {
@@ -29,44 +34,70 @@ export class SheetsConfig {
     return value ? value : undefined;
   }
 
-  /** True once the dedicated magenta project has been half or fully filled in. */
-  get usesMagentaClient(): boolean {
-    return Boolean(
-      this.get('GOOGLE_MAGENTA_CLIENT_ID') || this.get('GOOGLE_MAGENTA_CLIENT_SECRET'),
-    );
+  /** Everything about one portal's client, including the env names to fix. */
+  client(portal: SheetsPortal): SheetsClient {
+    return portal === 'magenta' ? this.magentaClient() : this.defaultClient();
   }
 
-  /** Which client the app is talking to; /sheets/status reports it. */
-  get clientName(): 'magenta' | 'default' {
-    return this.usesMagentaClient ? 'magenta' : 'default';
+  private defaultClient(): SheetsClient {
+    return {
+      portal: 'default',
+      label: 'Martial Arts',
+      purpose: 'Post-call statuses, follow-up emails and U.S. Conquest time zones.',
+      clientId: this.get('GOOGLE_CLOUD_CLIENT_ID'),
+      clientSecret: this.get('GOOGLE_CLOUD_CLIENT_SECRET'),
+      projectId: this.get('GOOGLE_CLOUD_PROJECT'),
+      expectedEmail: this.get('GOOGLE_CLOUD_ACCOUNT_EMAIL'),
+      redirectUri:
+        this.get('GOOGLE_SHEETS_OAUTH_REDIRECT_URI') ??
+        `${this.publicApiBaseUrl}/webhooks/google-sheets/oauth/callback`,
+      keys: {
+        clientId: 'GOOGLE_CLOUD_CLIENT_ID',
+        clientSecret: 'GOOGLE_CLOUD_CLIENT_SECRET',
+        accountEmail: 'GOOGLE_CLOUD_ACCOUNT_EMAIL',
+        redirectUri: 'GOOGLE_SHEETS_OAUTH_REDIRECT_URI',
+      },
+    };
   }
 
-  get googleProjectId(): string | undefined {
-    return this.usesMagentaClient
-      ? this.get('GOOGLE_MAGENTA_PROJECT_ID')
-      : this.get('GOOGLE_CLOUD_PROJECT');
+  private magentaClient(): SheetsClient {
+    return {
+      portal: 'magenta',
+      label: 'Job Portal',
+      purpose: 'Job-portal sheets, CV exports and every job-application email.',
+      clientId: this.get('GOOGLE_MAGENTA_CLIENT_ID'),
+      clientSecret: this.get('GOOGLE_MAGENTA_CLIENT_SECRET'),
+      projectId: this.get('GOOGLE_MAGENTA_PROJECT_ID'),
+      expectedEmail: this.get('GOOGLE_MAGENTA_ACCOUNT_EMAIL'),
+      // Falls back to the shared URI: both clients register the same callback.
+      redirectUri:
+        this.get('GOOGLE_MAGENTA_SHEETS_OAUTH_REDIRECT_URI') ??
+        this.get('GOOGLE_SHEETS_OAUTH_REDIRECT_URI') ??
+        `${this.publicApiBaseUrl}/webhooks/google-sheets/oauth/callback`,
+      keys: {
+        clientId: 'GOOGLE_MAGENTA_CLIENT_ID',
+        clientSecret: 'GOOGLE_MAGENTA_CLIENT_SECRET',
+        accountEmail: 'GOOGLE_MAGENTA_ACCOUNT_EMAIL',
+        redirectUri: 'GOOGLE_MAGENTA_SHEETS_OAUTH_REDIRECT_URI',
+      },
+    };
   }
 
-  get googleClientId(): string | undefined {
-    return this.usesMagentaClient
-      ? this.get('GOOGLE_MAGENTA_CLIENT_ID')
-      : this.get('GOOGLE_CLOUD_CLIENT_ID');
+  /** The env names this portal still needs; empty when it can connect. */
+  missing(portal: SheetsPortal): string[] {
+    const client = this.client(portal);
+    const required: [string, string | undefined][] = [
+      [client.keys.clientId, client.clientId],
+      [client.keys.clientSecret, client.clientSecret],
+      [client.keys.accountEmail, client.expectedEmail],
+      ['TOKEN_ENCRYPTION_KEY', this.tokenEncryptionKey],
+      ['JWT_SECRET', this.stateSigningSecret],
+    ];
+    return required.filter(([, value]) => !value).map(([name]) => name);
   }
 
-  get googleClientSecret(): string | undefined {
-    return this.usesMagentaClient
-      ? this.get('GOOGLE_MAGENTA_CLIENT_SECRET')
-      : this.get('GOOGLE_CLOUD_CLIENT_SECRET');
-  }
-
-  /**
-   * The Google account the magenta client may connect. A guard, not a default:
-   * the account is always the one chosen on Google's own consent screen, and a
-   * connect that picks a different account is refused rather than quietly
-   * writing the wrong person's Sheets.
-   */
-  get googleAccountEmail(): string | undefined {
-    return this.get('GOOGLE_MAGENTA_ACCOUNT_EMAIL');
+  isConfigured(portal: SheetsPortal): boolean {
+    return this.missing(portal).length === 0;
   }
 
   get tokenEncryptionKey(): string | undefined {
@@ -83,16 +114,6 @@ export class SheetsConfig {
       this.get('PUBLIC_BASE_URL') ??
       'http://localhost:3000'
     ).replace(/\/$/, '');
-  }
-
-  // Under /webhooks so it sits outside the /api prefix and the JWT guard,
-  // like the Calendar callback.
-  get oauthRedirectUri(): string {
-    return (
-      this.get('GOOGLE_MAGENTA_SHEETS_OAUTH_REDIRECT_URI') ??
-      this.get('GOOGLE_SHEETS_OAUTH_REDIRECT_URI') ??
-      `${this.publicApiBaseUrl}/webhooks/google-sheets/oauth/callback`
-    );
   }
 
   get webAppUrl(): string {
@@ -112,33 +133,32 @@ export class SheetsConfig {
   /**
    * The job-application workbook ("Dec2026 Vienna Restaurants"): pushes here use
    * the portal's two tags and their three-email sequences with the CV attached,
-   * never the martial-arts templates.
+   * never the martial-arts templates. Every operation on this spreadsheet goes
+   * through the magenta account, whatever page asked for it.
    */
   get jobSheetId(): string {
     return this.get('JOB_PORTAL_SHEET_ID') ?? '1laabpcXzoRewSMgwncfRTP4LhFi9-FmiVxKnJqyOvuA';
   }
+}
 
-  /** API settings that still need to be set; empty when ready. */
-  missing(): string[] {
-    const required: [string, string | undefined][] = [
-      [this.clientIdKey, this.googleClientId],
-      [this.clientSecretKey, this.googleClientSecret],
-      ['TOKEN_ENCRYPTION_KEY', this.tokenEncryptionKey],
-      ['JWT_SECRET', this.stateSigningSecret],
-    ];
-    return required.filter(([, value]) => !value).map(([name]) => name);
-  }
-
-  /** The env var names this client reads, so an error names the one to fix. */
-  private get clientIdKey(): string {
-    return this.usesMagentaClient ? 'GOOGLE_MAGENTA_CLIENT_ID' : 'GOOGLE_CLOUD_CLIENT_ID';
-  }
-
-  private get clientSecretKey(): string {
-    return this.usesMagentaClient ? 'GOOGLE_MAGENTA_CLIENT_SECRET' : 'GOOGLE_CLOUD_CLIENT_SECRET';
-  }
-
-  isConfigured(): boolean {
-    return this.missing().length === 0;
-  }
+/** One portal's Google OAuth client and the settings page's words for it. */
+export interface SheetsClient {
+  portal: SheetsPortal;
+  /** "Martial Arts" / "Job Portal". */
+  label: string;
+  /** What this account is for, one line for the Settings page. */
+  purpose: string;
+  clientId?: string;
+  clientSecret?: string;
+  projectId?: string;
+  /** The account this client is reserved for. */
+  expectedEmail?: string;
+  redirectUri: string;
+  /** The env variable names behind the values above. */
+  keys: {
+    clientId: string;
+    clientSecret: string;
+    accountEmail: string;
+    redirectUri: string;
+  };
 }

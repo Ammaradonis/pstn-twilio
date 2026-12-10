@@ -316,23 +316,26 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Whose Gmail sends for this spreadsheet: the only Google connection, or the
-   * connected user who works this spreadsheet. Never a guess between two.
+   * Whose Gmail sends for this spreadsheet: the only user with a Google
+   * connection, or the connected user who works this spreadsheet. Never a guess
+   * between two. The portal is not a choice: the workbook's own account sends
+   * it (see portalForSpreadsheet), so a second connection per user is not an
+   * ambiguity.
    */
   private async ownerOf(spreadsheetId: string): Promise<string | null> {
     const connections = await this.prisma.googleSheetsConnection.findMany({
       select: { userId: true },
     });
-    if (connections.length === 1) return connections[0]!.userId;
-    const users = new Set(connections.map((c) => c.userId));
+    const users = [...new Set(connections.map((c) => c.userId))];
+    if (users.length === 1) return users[0]!;
     const jobs = await this.prisma.emailFinderJob.findMany({
-      where: { spreadsheetId, userId: { in: [...users] } },
+      where: { spreadsheetId, userId: { in: users } },
       select: { userId: true },
       distinct: ['userId'],
     });
     if (jobs.length === 1) return jobs[0]!.userId;
     this.logger.warn(
-      `Meta-ad sequence: ${connections.length} Google connections and no single owner for spreadsheet ${spreadsheetId}; not emailing its advertisers.`,
+      `Meta-ad sequence: ${users.length} connected users and no single owner for spreadsheet ${spreadsheetId}; not emailing its advertisers.`,
     );
     return null;
   }
@@ -366,11 +369,13 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
 
   private async resolveTab(list: MetaAdOutreach[], now: Date): Promise<void> {
     const { userId, spreadsheetId, sheetId } = list[0]!;
-    const token = await this.sheets.getAccessToken(userId);
-    // The tab may have been renamed since the match: its id is the key.
-    const tab = (await this.sheets.fetchTabs(token, spreadsheetId)).find(
-      (t) => t.sheetId === sheetId,
+    // The account that can open this workbook — the match's own sheet decides.
+    const open = await this.sheets.openSpreadsheet(userId, spreadsheetId, (token) =>
+      this.sheets.fetchTabs(token, spreadsheetId),
     );
+    const token = open.token;
+    // The tab may have been renamed since the match: its id is the key.
+    const tab = open.result.find((t) => t.sheetId === sheetId);
     if (!tab) {
       await this.prisma.metaAdOutreach.updateMany({
         where: { id: { in: list.map((o) => o.id) } },
@@ -662,6 +667,8 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
         source: 'meta-ad',
         refId: o.id,
         step: o.step,
+        // The martial-arts workbook's own account sends its advertisers' email.
+        portal: this.sheets.portalForSpreadsheet(o.userId, o.spreadsheetId),
       });
       const sentAt = new Date();
       const firstSentAt = o.firstSentAt ?? sentAt;
@@ -731,7 +738,14 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
 
   private async replied(o: MetaAdOutreach): Promise<boolean> {
     try {
-      return (await this.gmail.hasReplyFrom(o.userId, o.emailTo!, o.firstSentAt!)) === true;
+      return (
+        (await this.gmail.hasReplyFrom(
+          o.userId,
+          o.emailTo!,
+          o.firstSentAt!,
+          this.sheets.portalForSpreadsheet(o.userId, o.spreadsheetId),
+        )) === true
+      );
     } catch (err) {
       this.logger.warn(`Reply check for "${o.schoolTitle}" failed: ${(err as Error).message}`);
       return false;

@@ -1,10 +1,10 @@
 /**
  * Google Sheets & Gmail endpoints.
  *
- *  GET    /api/sheets/status                   connection status
- *  GET    /api/sheets/connect-url              Google consent URL
- *  DELETE /api/sheets                          disconnect
- *  GET    /api/sheets/spreadsheets             all spreadsheets in the account
+ *  GET    /api/sheets/status                   status of both Google connections
+ *  GET    /api/sheets/connect-url?portal=      Google consent URL for that account
+ *  DELETE /api/sheets?portal=                  disconnect that account
+ *  GET    /api/sheets/spreadsheets?portal=     all spreadsheets that account can open
  *  GET    /api/sheets/tabs/:spreadsheetId      tabs of one spreadsheet
  *  POST   /api/sheets/push                     post-call status push
  *  GET    /api/sheets/follow-ups               recent follow-up emails
@@ -24,6 +24,11 @@
  *  POST   /api/email-finder/worker/{claim|results|heartbeat}   (worker token)
  *  POST   /api/sheets/timezone-check           check/learn from U.S. Conquest
  *  GET    /webhooks/google-sheets/oauth/callback   Google redirect (no JWT)
+ *
+ * Only the endpoints that are inherently one-account-at-a-time take a `portal`
+ * ("default" = the martial-arts account, "magenta" = the job portal). Every
+ * spreadsheet operation is routed by the spreadsheet itself, so the Dial pages
+ * need no idea which Google account owns the file.
  */
 
 import { timingSafeEqual } from 'crypto';
@@ -52,8 +57,10 @@ import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
 import {
   pushCallResultSchema,
+  SHEETS_PORTALS,
   type PushCallResultDto,
   type SheetsFollowUpMessageDto,
+  type SheetsPortal,
 } from '@pstn-twilio/shared';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -70,6 +77,18 @@ import { SheetsService, SheetsUnavailableError } from './sheets.service';
 import { extractEmails, joinRecipients } from './sheets.util';
 
 type AuthedRequest = Request & { user: { id: string } };
+
+/**
+ * Which Google account an endpoint that is inherently one-account-at-a-time
+ * works as: the Drive file list, the tab list, connecting and disconnecting.
+ * Spreadsheet operations do not take one — SheetsService routes those by the
+ * spreadsheet itself, so a job-portal sheet is never pushed with the other
+ * account's token.
+ */
+export function portalFrom(value: unknown): SheetsPortal {
+  const wanted = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return SHEETS_PORTALS.find((p) => p === wanted) ?? 'default';
+}
 
 // Google API failures are user-actionable (not connected, no access, bad tab):
 // surface the message as a 400 instead of a 500.
@@ -97,26 +116,35 @@ export class SheetsController {
   }
 
   @Get('connect-url')
-  connectUrl(@Req() req: AuthedRequest) {
+  connectUrl(@Req() req: AuthedRequest, @Query('portal') portal: unknown) {
+    const which = portalFrom(portal);
     return userFacing(
-      Promise.resolve().then(() => ({ url: this.sheets.authorizationUrl(req.user.id) })),
+      Promise.resolve().then(() => ({ url: this.sheets.authorizationUrl(req.user.id, which) })),
     );
   }
 
   @Delete()
-  async disconnect(@Req() req: AuthedRequest) {
-    await this.sheets.disconnect(req.user.id);
+  async disconnect(@Req() req: AuthedRequest, @Query('portal') portal: unknown) {
+    await this.sheets.disconnect(req.user.id, portalFrom(portal));
     return { ok: true };
   }
 
+  /** The Drive list is per account: the picker asks for the portal it works as. */
   @Get('spreadsheets')
-  spreadsheets(@Req() req: AuthedRequest) {
-    return userFacing(this.sheets.listSpreadsheets(req.user.id));
+  spreadsheets(@Req() req: AuthedRequest, @Query('portal') portal: unknown) {
+    return userFacing(this.sheets.listSpreadsheets(req.user.id, portalFrom(portal)));
   }
 
   @Get('tabs/:spreadsheetId')
-  tabs(@Req() req: AuthedRequest, @Param('spreadsheetId') spreadsheetId: string) {
-    return userFacing(this.sheets.listSheetTabs(req.user.id, spreadsheetId));
+  tabs(
+    @Req() req: AuthedRequest,
+    @Param('spreadsheetId') spreadsheetId: string,
+    @Query('portal') portal: unknown,
+  ) {
+    // Without a portal the spreadsheet decides, so /magenta's picker can list a
+    // tab of a workbook only the job-portal account can open.
+    const which = portal === undefined ? undefined : portalFrom(portal);
+    return userFacing(this.sheets.listSheetTabs(req.user.id, spreadsheetId, which));
   }
 
   /** The tab's phone numbers for the Dial page's sheet dialer (?tab=<title>). */
@@ -230,8 +258,9 @@ export class GoogleSheetsOAuthController {
       return;
     }
     try {
-      await this.sheets.completeAuthorization(code, state);
-      back({ connected: '1' });
+      // Returns which of the two accounts was connected, so Settings can say so.
+      const portal = await this.sheets.completeAuthorization(code, state);
+      back({ connected: '1', portal });
     } catch (err) {
       this.logger.warn(`Google Sheets OAuth callback failed: ${(err as Error).message}`);
       back({

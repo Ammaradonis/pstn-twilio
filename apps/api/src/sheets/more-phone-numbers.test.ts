@@ -11,6 +11,7 @@ import type { SheetsTimezoneService } from './sheets-timezone.service';
 import type { SheetsConfig } from './sheets.config';
 import { SheetsService } from './sheets.service';
 import { columnLetter } from './sheets.util';
+import { connectionsPrisma } from './test-doubles';
 
 const TABS = [
   { sheetId: 1, title: 'Texas', columnCount: 26 },
@@ -69,7 +70,7 @@ function googleStub(pages: Record<string, string[][]>, name = 'U.S. Conquest') {
 
 function service(google: ReturnType<typeof googleStub>['google']) {
   const sheets = new SheetsService(
-    {} as PrismaService,
+    connectionsPrisma() as unknown as PrismaService,
     { conquestSheetId: 'ss-conquest' } as SheetsConfig,
     {} as SheetsTimezoneService,
   );

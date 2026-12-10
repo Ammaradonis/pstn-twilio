@@ -8,23 +8,44 @@
  *     Appears (and re-fetches) whenever the spreadsheet changes.
  *
  * Persists the last selection to localStorage so it survives page refreshes.
+ *
+ * The list is per Google account, so the picker knows which portal it works as:
+ * the console pages list the martial-arts account ("default"), /magenta lists the
+ * job portal's. The selection is kept per portal too — a job-portal tab chosen on
+ * the iPhone must not appear as the console's tab.
  */
 
+import type { SheetsPortal } from '@pstn-twilio/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 
 import { api } from '../lib/api-client';
 
-const LS_SPREADSHEET_KEY = 'pstn-twilio.sheets.spreadsheetId';
-const LS_SPREADSHEET_NAME_KEY = 'pstn-twilio.sheets.spreadsheetName';
-const LS_SHEET_TITLE_KEY = 'pstn-twilio.sheets.sheetTitle';
+const LS_BASE = 'pstn-twilio.sheets';
+
+/**
+ * The storage keys of one portal. "default" keeps the keys every page had, so an
+ * existing selection survives; the job portal gets its own, because its list is a
+ * different Google account's and a tab chosen there must not appear in the
+ * martial-arts pages' picker.
+ */
+function storageKeys(portal: SheetsPortal) {
+  const prefix = portal === 'magenta' ? `${LS_BASE}.magenta` : LS_BASE;
+  return {
+    spreadsheetId: `${prefix}.spreadsheetId`,
+    spreadsheetName: `${prefix}.spreadsheetName`,
+    sheetTitle: `${prefix}.sheetTitle`,
+  };
+}
 
 interface SpreadsheetPickerProps {
   spreadsheetId: string | null;
   sheetTitle: string | null;
   onSpreadsheetChange: (id: string, name: string) => void;
   onSheetTitleChange: (title: string) => void;
+  /** Which Google account lists the spreadsheets. */
+  portal?: SheetsPortal;
 }
 
 export function SpreadsheetPicker({
@@ -32,26 +53,29 @@ export function SpreadsheetPicker({
   sheetTitle,
   onSpreadsheetChange,
   onSheetTitleChange,
+  portal = 'default',
 }: SpreadsheetPickerProps) {
-  // Whether Google Sheets is connected — skip fetches if not.
+  const keys = storageKeys(portal);
+  // Whether this portal's Google account is connected — skip fetches if not.
   const statusQuery = useQuery({
     queryKey: ['sheets', 'status'],
     queryFn: () => api.sheets.status(),
     staleTime: 60_000,
   });
 
-  const connected = statusQuery.data?.connected ?? false;
+  const connection = statusQuery.data?.portals?.find((p) => p.portal === portal);
+  const connected = connection?.connected ?? false;
 
   const spreadsheetsQuery = useQuery({
-    queryKey: ['sheets', 'spreadsheets'],
-    queryFn: () => api.sheets.listSpreadsheets(),
+    queryKey: ['sheets', 'spreadsheets', portal],
+    queryFn: () => api.sheets.listSpreadsheets(portal),
     enabled: connected,
     staleTime: 5 * 60_000,
   });
 
   const tabsQuery = useQuery({
-    queryKey: ['sheets', 'tabs', spreadsheetId],
-    queryFn: () => api.sheets.listTabs(spreadsheetId!),
+    queryKey: ['sheets', 'tabs', portal, spreadsheetId],
+    queryFn: () => api.sheets.listTabs(spreadsheetId!, portal),
     enabled: connected && spreadsheetId != null,
     staleTime: 5 * 60_000,
   });
@@ -66,7 +90,7 @@ export function SpreadsheetPicker({
       const firstTitle = tabsQuery.data[0]!.title;
       onSheetTitleChange(firstTitle);
       try {
-        localStorage.setItem(LS_SHEET_TITLE_KEY, firstTitle);
+        localStorage.setItem(keys.sheetTitle, firstTitle);
       } catch {
         /* ignore */
       }
@@ -80,9 +104,9 @@ export function SpreadsheetPicker({
     }
     return (
       <p className="text-xs text-amber-700">
-        Google Sheets is not connected.{' '}
+        {connection?.label ?? 'Google Sheets'} is not connected.{' '}
         <Link to="/settings/sheets" className="underline hover:text-amber-900">
-          Connect in Settings
+          Connect it in Settings
         </Link>
         .
       </p>
@@ -104,9 +128,9 @@ export function SpreadsheetPicker({
             const name = spreadsheetsQuery.data?.find((s) => s.spreadsheetId === id)?.name ?? '';
             onSpreadsheetChange(id, name);
             try {
-              localStorage.setItem(LS_SPREADSHEET_KEY, id);
-              localStorage.setItem(LS_SPREADSHEET_NAME_KEY, name);
-              localStorage.removeItem(LS_SHEET_TITLE_KEY);
+              localStorage.setItem(keys.spreadsheetId, id);
+              localStorage.setItem(keys.spreadsheetName, name);
+              localStorage.removeItem(keys.sheetTitle);
             } catch {
               /* ignore */
             }
@@ -138,7 +162,7 @@ export function SpreadsheetPicker({
               const title = e.target.value;
               onSheetTitleChange(title);
               try {
-                localStorage.setItem(LS_SHEET_TITLE_KEY, title);
+                localStorage.setItem(keys.sheetTitle, title);
               } catch {
                 /* ignore */
               }
@@ -183,17 +207,18 @@ export function SpreadsheetPicker({
 
 // ── Persistence helpers ───────────────────────────────────────────────────────
 
-/** Read the persisted spreadsheet selection from localStorage. */
-export function readPersistedSpreadsheet(): {
+/** Read the persisted spreadsheet selection for one portal from localStorage. */
+export function readPersistedSpreadsheet(portal: SheetsPortal = 'default'): {
   spreadsheetId: string | null;
   spreadsheetName: string | null;
   sheetTitle: string | null;
 } {
+  const keys = storageKeys(portal);
   try {
     return {
-      spreadsheetId: localStorage.getItem(LS_SPREADSHEET_KEY),
-      spreadsheetName: localStorage.getItem(LS_SPREADSHEET_NAME_KEY),
-      sheetTitle: localStorage.getItem(LS_SHEET_TITLE_KEY),
+      spreadsheetId: localStorage.getItem(keys.spreadsheetId),
+      spreadsheetName: localStorage.getItem(keys.spreadsheetName),
+      sheetTitle: localStorage.getItem(keys.sheetTitle),
     };
   } catch {
     return { spreadsheetId: null, spreadsheetName: null, sheetTitle: null };

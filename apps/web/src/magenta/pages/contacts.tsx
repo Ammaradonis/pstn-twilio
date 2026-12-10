@@ -59,6 +59,7 @@ export function MagentaContactsPage() {
         <SpreadsheetPicker
           spreadsheetId={target.spreadsheetId}
           sheetTitle={target.sheetTitle}
+          portal="magenta"
           onSpreadsheetChange={target.setSpreadsheet}
           onSheetTitleChange={target.setSheetTitle}
         />

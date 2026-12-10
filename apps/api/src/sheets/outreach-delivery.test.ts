@@ -335,8 +335,16 @@ describe('EmailSuppressionService', () => {
     const prisma = {
       googleSheetsConnection: {
         findMany: vi.fn().mockResolvedValue([
-          { userId: 'u1', scopes: 'openid https://www.googleapis.com/auth/gmail.readonly' },
-          { userId: 'u2', scopes: 'openid https://www.googleapis.com/auth/gmail.send' },
+          {
+            userId: 'u1',
+            portal: 'default',
+            scopes: 'openid https://www.googleapis.com/auth/gmail.readonly',
+          },
+          {
+            userId: 'u2',
+            portal: 'default',
+            scopes: 'openid https://www.googleapis.com/auth/gmail.send',
+          },
         ]),
       },
       emailSuppression: {
@@ -345,7 +353,7 @@ describe('EmailSuppressionService', () => {
       },
     };
     const sheets = { getAccessToken: vi.fn().mockResolvedValue('token') };
-    const store = new Map<string, string>([['email-bounces:cursor:u1', '1765000000']]);
+    const store = new Map<string, string>([['email-bounces:cursor:u1:default', '1765000000']]);
     const redis = {
       client: {
         get: vi.fn(async (k: string) => store.get(k) ?? null),
@@ -368,7 +376,9 @@ describe('EmailSuppressionService', () => {
         update: {},
       }),
     );
-    expect(store.get('email-bounces:cursor:u1')).toBe(String(Math.floor(now.getTime() / 1000)));
+    expect(store.get('email-bounces:cursor:u1:default')).toBe(
+      String(Math.floor(now.getTime() / 1000)),
+    );
     expect(await service.suppressed('u1')).toEqual(new Set(['dead@dojo.com']));
   });
 });
@@ -433,6 +443,8 @@ describe('Meta-ad sequence recipients', () => {
       },
     };
     const sheets = {
+      /** The martial-arts workbook: its own account sends its advertisers' email. */
+      portalForSpreadsheet: vi.fn().mockReturnValue('default'),
       currentRows: vi.fn().mockResolvedValue([
         {
           title: 'Seven Star Martial Arts',
@@ -465,7 +477,13 @@ describe('Meta-ad sequence recipients', () => {
     expect(send.mock.calls[0]![1]).toBe(
       'info@sevenstarma.com, desk@sevenstarma.com, kathy@gmail.com',
     );
-    expect(send.mock.calls[0]![4]).toEqual({ source: 'meta-ad', refId: 'o1', step: 2 });
+    expect(send.mock.calls[0]![4]).toEqual({
+      source: 'meta-ad',
+      refId: 'o1',
+      step: 2,
+      // The workbook's own account sends, so the message leaves from it.
+      portal: 'default',
+    });
     expect(prisma.metaAdOutreach.update).toHaveBeenCalledWith({
       where: { id: 'o1' },
       data: { emailTo: 'info@sevenstarma.com, desk@sevenstarma.com, kathy@gmail.com' },

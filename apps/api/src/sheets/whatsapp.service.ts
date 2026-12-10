@@ -182,8 +182,11 @@ export class WhatsAppService {
       throw new SheetsUnavailableError('Pick at least one status tag to message.');
     }
 
-    const token = await this.sheets.getAccessToken(userId);
-    const rows = await this.sheets.fetchRows(token, dto.spreadsheetId, dto.sheetTitle);
+    const rows = await this.sheets
+      .openSpreadsheet(userId, dto.spreadsheetId, (token) =>
+        this.sheets.fetchRows(token, dto.spreadsheetId, dto.sheetTitle),
+      )
+      .then((open) => open.result);
     const headers = (rows[0] ?? []).map(normalizeHeader);
     const cols = findColumns(headers);
     if (cols.school === -1) {
@@ -580,8 +583,11 @@ export class WhatsAppService {
     if (!hasWhatsAppSequence(key)) {
       throw new NotFoundException(`The WhatsApp sequence "${key}" is missing from the API build.`);
     }
-    const token = await this.sheets.getAccessToken(userId);
-    const rows = await this.sheets.fetchRows(token, spreadsheetId, sheetTitle);
+    const rows = await this.sheets
+      .openSpreadsheet(userId, spreadsheetId, (token) =>
+        this.sheets.fetchRows(token, spreadsheetId, sheetTitle),
+      )
+      .then((open) => open.result);
     const headers = (rows[0] ?? []).map(normalizeHeader);
     const cols = findColumns(headers);
     // The first row that carries this tag, so the preview reads like a real

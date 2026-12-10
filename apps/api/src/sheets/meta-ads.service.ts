@@ -191,9 +191,11 @@ export class MetaAdsService {
     sourceSheetTitle: string,
     mode: MetaAdFilterMode,
   ): Promise<MetaAdFilterResultDto> {
-    const token = await this.sheets.getAccessToken(userId);
-    const tabs = await this.sheets.fetchTabs(token, spreadsheetId);
-    const source = tabs.find((t) => t.title === sourceSheetTitle);
+    const open = await this.sheets.openSpreadsheet(userId, spreadsheetId, (token) =>
+      this.sheets.fetchTabs(token, spreadsheetId),
+    );
+    const token = open.token;
+    const source = open.result.find((t) => t.title === sourceSheetTitle);
     if (!source) throw new NotFoundException(`Tab "${sourceSheetTitle}" no longer exists.`);
 
     const rows = await this.sheets.fetchRows(token, spreadsheetId, sourceSheetTitle);
@@ -293,7 +295,7 @@ export class MetaAdsService {
     ];
 
     const tabTitle = tabTitleFor(mode, sourceSheetTitle);
-    const existing = tabs.find((t) => t.title === tabTitle);
+    const existing = open.result.find((t) => t.title === tabTitle);
     // One row past the frozen header: Sheets refuses a grid whose every row is
     // frozen, so a re-press with no matches could not resize the tab.
     const rowCount = Math.max(2, values.length);
@@ -433,9 +435,10 @@ export class MetaAdsService {
     spreadsheetId: string,
     sheetTitle: string,
   ): Promise<number> {
-    const token = await this.sheets.getAccessToken(userId);
-    const tabs = await this.sheets.fetchTabs(token, spreadsheetId);
-    const tab = tabs.find((t) => t.title === sheetTitle);
+    const open = await this.sheets.openSpreadsheet(userId, spreadsheetId, (token) =>
+      this.sheets.fetchTabs(token, spreadsheetId),
+    );
+    const tab = open.result.find((t) => t.title === sheetTitle);
     if (!tab) throw new NotFoundException(`Tab "${sheetTitle}" no longer exists.`);
     return tab.sheetId;
   }

@@ -114,7 +114,8 @@ model User {
   updatedSettings     AppSetting[]
   aiCalls             AiCall[]
   googleCalendar      GoogleCalendarConnection?
-  googleSheets        GoogleSheetsConnection?
+  // One per portal: the martial-arts account and the job portal's, both at once.
+  googleSheets        GoogleSheetsConnection[]
   emailFinderJobs     EmailFinderJob[]
   fbGroupsRuns        FbGroupsRun[]
   voiceSettings       VoiceSettings?
@@ -485,10 +486,16 @@ model GoogleCalendarConnection {
 }
 
 // OAuth access to the user's Google account for Sheets writes and Gmail sends.
-// Reuses the Calendar OAuth client (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).
+// One row per portal: the martial-arts work uses the account that owns those
+// workbooks ("default"), the /magenta job portal uses its own ("magenta"), and
+// both stay connected at once. Which one a call uses follows the spreadsheet it
+// touches (sheets.service portalForSpreadsheet).
+// Reuses the OAuth client (GOOGLE_MAGENTA_* / GOOGLE_CLOUD_CLIENT_*).
 model GoogleSheetsConnection {
   id                    String   @id @default(uuid())
-  userId                String   @unique @map("user_id")
+  userId                String   @map("user_id")
+  // "default" | "magenta"
+  portal                String   @default("default")
   googleEmail           String?  @map("google_email")
   refreshTokenEncrypted String   @map("refresh_token_encrypted")
   scopes                String
@@ -498,6 +505,7 @@ model GoogleSheetsConnection {
   user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   pushLogs SheetsPushLog[]
 
+  @@unique([userId, portal])
   @@map("google_sheets_connections")
 }
 
@@ -561,6 +569,10 @@ model EmailFinderJob {
   mode          String    @default("EMAIL")
   // RUNNING | PAUSED | DONE | CANCELLED
   status        String    @default("RUNNING")
+  // Why the job stopped by itself, e.g. the destination spreadsheet is no longer
+  // reachable by its Google account (see SheetsService.noAccessError). Cleared
+  // when the tab is started again.
+  note          String?
   createdAt     DateTime  @default(now()) @map("created_at")
   updatedAt     DateTime  @updatedAt @map("updated_at")
   finishedAt    DateTime? @map("finished_at")
@@ -1638,6 +1650,36 @@ model WhatsAppSend {
   @@map("whatsapp_sends")
 }
 
+// The newest post on a school's Instagram or Facebook, read on the Galaxy A20e
+// and told as a short story in one email of every sequence (social-post.ts).
+// One row per profile, so a school called twice is looked up once.
+model SocialPost {
+  id          String    @id @default(uuid())
+  // socialLookupFor(): the Instagram profile, the Facebook page, or the website to find them on.
+  lookupKey   String    @unique @map("lookup_key")
+  // instagram | facebook | web
+  platform    String
+  schoolTitle String?   @map("school_title")
+  // The school's website: where the worker finds the Instagram a Facebook-only row lacks.
+  website     String?
+  // PENDING (queued for the phone) | FOUND | NONE
+  status      String    @default("PENDING")
+  post        Json?
+  reason      String?
+  // When it (last) joined the queue: emails wait for it at most a day from here.
+  queuedAt    DateTime  @default(now()) @map("queued_at")
+  // The earliest email waiting for it, for the queue's order.
+  needBy      DateTime? @map("need_by")
+  leaseUntil  DateTime? @map("lease_until")
+  attempts    Int       @default(0)
+  checkedAt   DateTime? @map("checked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, needBy], map: "social_posts_queue_idx")
+  @@map("social_posts")
+}
+
 // SIGNALWIRE PLATFORM  (/signalwire/*)
 //
 // A THIRD, independent calling stack, added alongside the Twilio one and the
@@ -2000,34 +2042,4 @@ model SignalwireComponentStatus {
   updatedAt  DateTime @updatedAt @map("updated_at")
 
   @@map("signalwire_component_status")
-}
-
-// The newest post on a school's Instagram or Facebook, read on the Galaxy A20e
-// and told as a short story in one email of every sequence (social-post.ts).
-// One row per profile, so a school called twice is looked up once.
-model SocialPost {
-  id          String    @id @default(uuid())
-  // socialLookupFor(): the Instagram profile, the Facebook page, or the website to find them on.
-  lookupKey   String    @unique @map("lookup_key")
-  // instagram | facebook | web
-  platform    String
-  schoolTitle String?   @map("school_title")
-  // The school's website: where the worker finds the Instagram a Facebook-only row lacks.
-  website     String?
-  // PENDING (queued for the phone) | FOUND | NONE
-  status      String    @default("PENDING")
-  post        Json?
-  reason      String?
-  // When it (last) joined the queue: emails wait for it at most a day from here.
-  queuedAt    DateTime  @default(now()) @map("queued_at")
-  // The earliest email waiting for it, for the queue's order.
-  needBy      DateTime? @map("need_by")
-  leaseUntil  DateTime? @map("lease_until")
-  attempts    Int       @default(0)
-  checkedAt   DateTime? @map("checked_at")
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
-
-  @@index([status, needBy], map: "social_posts_queue_idx")
-  @@map("social_posts")
 }

@@ -62,10 +62,36 @@ vi.mock('../../lib/api-client', () => {
     api: {
       sheets: {
         status: vi.fn().mockResolvedValue({
-          connected: true,
-          email: 'owner@example.at',
+          connected: false,
+          email: null,
           configured: true,
           missing: [],
+          // /magenta works the job portal's own Google account, so that is the
+          // connection the picker offers.
+          portals: [
+            {
+              portal: 'default',
+              label: 'Martial Arts',
+              purpose: '',
+              expectedEmail: 'owner@example.at',
+              email: null,
+              connected: false,
+              configured: true,
+              missing: [],
+              projectId: null,
+            },
+            {
+              portal: 'magenta',
+              label: 'Job Portal',
+              purpose: '',
+              expectedEmail: 'owner@example.at',
+              email: 'owner@example.at',
+              connected: true,
+              configured: true,
+              missing: [],
+              projectId: null,
+            },
+          ],
         }),
         listSpreadsheets: vi.fn().mockResolvedValue([{ spreadsheetId: 'ss1', name: 'Austria' }]),
         listTabs: vi.fn().mockResolvedValue([{ sheetId: 1, title: 'Wien' }]),
@@ -122,9 +148,9 @@ describe('the Magenta eSIM Dial page', () => {
   beforeEach(() => {
     window.localStorage.clear();
     writeMagentaLine(MAGENTA);
-    window.localStorage.setItem('pstn-twilio.sheets.spreadsheetId', 'ss1');
-    window.localStorage.setItem('pstn-twilio.sheets.spreadsheetName', 'Austria');
-    window.localStorage.setItem('pstn-twilio.sheets.sheetTitle', 'Wien');
+    window.localStorage.setItem('pstn-twilio.sheets.magenta.spreadsheetId', 'ss1');
+    window.localStorage.setItem('pstn-twilio.sheets.magenta.spreadsheetName', 'Austria');
+    window.localStorage.setItem('pstn-twilio.sheets.magenta.sheetTitle', 'Wien');
     push.mockClear();
     telLinks = watchTelLinks();
   });

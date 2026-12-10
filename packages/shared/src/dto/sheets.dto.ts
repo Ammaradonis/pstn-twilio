@@ -125,6 +125,8 @@ export interface SheetsStatusDto {
 }
 
 export interface SheetsConnectionStatusDto {
+  // The "default" portal (the martial-arts account). Kept flat so every older
+  // caller — the Dial page picker, the follow-up list — reads what it always did.
   connected: boolean;
   email: string | null;
   configured: boolean;
@@ -136,6 +138,42 @@ export interface SheetsConnectionStatusDto {
   projectId?: string | null;
   /** The account that client is reserved for; a connect with another is refused. */
   expectedEmail?: string | null;
+  /** Both connections, one per portal, in display order. */
+  portals: SheetsPortalStatusDto[];
+}
+
+/**
+ * The two Google accounts the app can hold, one each. A refresh token belongs to
+ * the OAuth client that issued it, so a portal is both an account and a client.
+ *
+ *  - `default` — ammar.webalchemist@gmail.com (GOOGLE_CLOUD_CLIENT_*): the
+ *    martial-arts workbooks, U.S. Conquest, the UK sheet, Calendar's sibling.
+ *  - `magenta` — aalkheder94@gmail.com (GOOGLE_MAGENTA_*): the /magenta job
+ *    portal, its workbook, the CV in its Drive and every job-application email.
+ */
+export type SheetsPortal = 'default' | 'magenta';
+
+/** Both portals, in the order the Settings page shows them. */
+export const SHEETS_PORTALS: readonly SheetsPortal[] = ['default', 'magenta'];
+
+/** One portal's connection, as the Settings page shows it. */
+export interface SheetsPortalStatusDto {
+  portal: SheetsPortal;
+  /** "Martial Arts" / "Job Portal": the work this account does. */
+  label: string;
+  /** What the account is for, one line for the Settings page. */
+  purpose: string;
+  /** The account this portal is reserved for, when the API pins one. */
+  expectedEmail: string | null;
+  /** The account actually connected, or null. */
+  email: string | null;
+  connected: boolean;
+  /** True when this portal's OAuth client and keys are set on the API. */
+  configured: boolean;
+  /** Env vars still missing for this portal. */
+  missing: string[];
+  /** Google Cloud project behind this portal, for the "which client" question. */
+  projectId: string | null;
 }
 
 export interface SheetsFollowUpDto {
@@ -224,6 +262,12 @@ export interface EmailFinderStatusDto {
   deepen?: EmailFinderDeepenDto;
   /** Phone Hunter's own figures (found = rows that gained a number). */
   phones?: EmailFinderPhonesDto;
+  /**
+   * Why the job stopped by itself: the destination spreadsheet could not be
+   * opened by its Google account, so the queue was cancelled instead of retried
+   * forever. Null for a job that has not been stopped this way.
+   */
+  note?: string | null;
 }
 
 /**

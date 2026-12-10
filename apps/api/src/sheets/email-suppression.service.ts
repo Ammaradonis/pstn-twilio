@@ -16,12 +16,13 @@
  */
 
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import type { SheetsPortal } from '@pstn-twilio/shared';
 
 import { backgroundJobsOff } from '../common/background-jobs';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 
-import { GMAIL_READ_SCOPE, SheetsService } from './sheets.service';
+import { GMAIL_READ_SCOPE, portalOf, SheetsService } from './sheets.service';
 import { extractEmails } from './sheets.util';
 
 const SCAN_MS = 30 * 60_000;
@@ -34,7 +35,8 @@ const OVERLAP_S = 3600;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 5;
 const CACHE_MS = 5 * 60_000;
-const cursorKey = (userId: string) => `email-bounces:cursor:${userId}`;
+// One cursor per Google account: the two mailboxes have their own notices.
+const cursorKey = (userId: string, portal: string) => `email-bounces:cursor:${userId}:${portal}`;
 
 export interface BouncedRecipient {
   address: string;
@@ -170,22 +172,22 @@ export class EmailSuppressionService implements OnModuleInit, OnModuleDestroy {
     this.scanning = true;
     try {
       const connections = await this.prisma.googleSheetsConnection.findMany({
-        select: { userId: true, scopes: true },
+        select: { userId: true, portal: true, scopes: true },
       });
-      for (const { userId, scopes } of connections) {
+      for (const { userId, portal, scopes } of connections) {
         if (!scopes.split(/\s+/).includes(GMAIL_READ_SCOPE)) {
-          if (!this.noScopeLogged.has(userId)) {
-            this.noScopeLogged.add(userId);
+          if (!this.noScopeLogged.has(`${userId}|${portal}`)) {
+            this.noScopeLogged.add(`${userId}|${portal}`);
             this.logger.warn(
-              'Bounce check off: the Google connection has no gmail.readonly grant. Reconnect Google in Settings → Google Sheets & Gmail.',
+              `Bounce check off for ${portal}: that Google connection has no gmail.readonly grant. Reconnect it in Settings → Google Sheets & Gmail.`,
             );
           }
           continue;
         }
         try {
-          await this.scanUser(userId, now);
+          await this.scanUser(userId, portalOf(portal), now);
         } catch (err) {
-          this.logger.warn(`Bounce check failed: ${(err as Error).message}`);
+          this.logger.warn(`Bounce check for ${portal} failed: ${(err as Error).message}`);
         }
       }
     } catch (err) {
@@ -195,13 +197,15 @@ export class EmailSuppressionService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async scanUser(userId: string, now: Date): Promise<void> {
-    const stored = Number(await this.redis?.client.get(cursorKey(userId)).catch(() => null));
+  private async scanUser(userId: string, portal: SheetsPortal, now: Date): Promise<void> {
+    const stored = Number(
+      await this.redis?.client.get(cursorKey(userId, portal)).catch(() => null),
+    );
     const since =
       Number.isFinite(stored) && stored > 0
         ? stored - OVERLAP_S
         : Math.floor((now.getTime() - FIRST_LOOKBACK_MS) / 1000);
-    const token = await this.sheets.getAccessToken(userId);
+    const token = await this.sheets.getAccessToken(userId, portal);
     const q = `from:(mailer-daemon OR postmaster) after:${since}`;
     let pageToken: string | undefined;
     let read = 0;
@@ -244,7 +248,7 @@ export class EmailSuppressionService implements OnModuleInit, OnModuleDestroy {
       if (!pageToken) break;
     }
     await this.redis?.client
-      .set(cursorKey(userId), String(Math.floor(now.getTime() / 1000)))
+      .set(cursorKey(userId, portal), String(Math.floor(now.getTime() / 1000)))
       .catch(() => undefined);
     if (added) {
       this.cache.delete(userId);

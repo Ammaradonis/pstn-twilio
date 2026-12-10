@@ -18,6 +18,7 @@ import { CvService } from './cv.service';
 import { FollowUpRenderer } from './follow-up-renderer.service';
 import { isJobSequence, sequenceDueAt, sequenceLength } from './follow-up-sequences';
 import { GmailBudgetError, GmailService, NoDeliverableRecipientError } from './gmail.service';
+import { SheetsService } from './sheets.service';
 import {
   extractEmails,
   joinRecipients,
@@ -69,6 +70,7 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly gmail: GmailService,
     private readonly renderer: FollowUpRenderer,
+    private readonly sheets: SheetsService,
     @Optional() private readonly cv?: CvService,
   ) {}
 
@@ -273,8 +275,11 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       // One email for every address (the best in To, the rest in Bcc): they
+      // One email for every address (the best in To, the rest in Bcc): they
       // all belong to the same school. A job application carries the CV as a
-      // PDF in every one of its three emails.
+      // PDF in every one of its three emails. It also leaves from the account
+      // that owns its workbook: a job application is aalkheder94@gmail.com's,
+      // a martial-arts follow-up is ammar.webalchemist@gmail.com's.
       const cv =
         isJobSequence(template) && this.cv && log.schoolName
           ? await this.cv.pdfFor(log.connection.userId, log.schoolName)
@@ -282,7 +287,15 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
       const attachment = cv
         ? { filename: cv.filename, mimeType: 'application/pdf', content: cv.pdf }
         : undefined;
-      const logArg = { source: 'follow-up' as const, refId: log.id, step: email.step };
+      const logArg = {
+        source: 'follow-up' as const,
+        refId: log.id,
+        step: email.step,
+        // The workbook decides the sender, not the connection row: an old push
+        // whose workbook belongs to the martial-arts account keeps leaving from
+        // that account after the job portal is connected beside it.
+        portal: this.sheets.portalForSpreadsheet(log.connection.userId, log.spreadsheetId),
+      };
       // Without a CV the call is exactly the five-argument one it always was.
       if (attachment) {
         await this.gmail.send(
@@ -406,13 +419,18 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
     id: string;
     emailTo: string | null;
     callEndedAt: Date;
+    spreadsheetId: string;
     connection: { userId: string };
   }): Promise<boolean> {
     if (!log.emailTo) return false;
     try {
       return (
-        (await this.gmail.hasReplyFrom(log.connection.userId, log.emailTo, log.callEndedAt)) ===
-        true
+        (await this.gmail.hasReplyFrom(
+          log.connection.userId,
+          log.emailTo,
+          log.callEndedAt,
+          this.sheets.portalForSpreadsheet(log.connection.userId, log.spreadsheetId),
+        )) === true
       );
     } catch (err) {
       // A failed check shouldn't hold the sequence back.

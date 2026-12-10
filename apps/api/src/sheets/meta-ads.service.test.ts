@@ -6,6 +6,7 @@ import type { MetaAdOutreachService } from './meta-ad-outreach.service';
 import { bestEvidence, matchRow, MetaAdsService, tabTitleFor } from './meta-ads.service';
 import type { StoredEvidence } from './meta-ads.service';
 import type { SheetsService } from './sheets.service';
+import { openSpreadsheetAs } from './test-doubles';
 
 const DAY = 24 * 60 * 60 * 1000;
 const ago = (days: number) => new Date(Date.now() - days * DAY);
@@ -130,6 +131,7 @@ function stubSheets(tabs = [{ sheetId: 7, title: 'Texas', columnCount: 5 }]) {
     google,
     calls,
     service: {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: async () => 'token',
       fetchTabs: async () => tabs,
       fetchRows: async () => ROWS,

@@ -1,10 +1,22 @@
 /**
- * Settings → Google Sheets & Gmail: connect the Google account, check the
- * time zone resolver against "U.S. Conquest", and review or cancel the
+ * Settings → Google Sheets & Gmail: the two Google connections (martial arts and
+ * job portal), the time zone resolver checked against "U.S. Conquest", and the
  * scheduled follow-up emails.
+ *
+ * Two accounts are connected at once, each with its own OAuth client, so this
+ * page shows them as two rows instead of one ambiguous "Google" status. Which
+ * account a spreadsheet or an email uses is the API's decision: the job-portal
+ * workbook, the CV and job applications use the job portal's account, everything
+ * else the martial-arts one.
  */
 
-import { TAG_EMAIL_TEMPLATE, type SheetsEmailStatus } from '@pstn-twilio/shared';
+import {
+  SHEETS_PORTALS,
+  TAG_EMAIL_TEMPLATE,
+  type SheetsEmailStatus,
+  type SheetsPortal,
+  type SheetsPortalStatusDto,
+} from '@pstn-twilio/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -29,9 +41,11 @@ const EMAIL_STATUS_LABEL: Record<SheetsEmailStatus, string> = {
 export function SettingsSheets() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  // Read the OAuth result once, then clear it from the URL.
+  // Read the OAuth result once, then clear it from the URL. The callback says
+  // which of the two accounts was connected.
   const [oauthResult] = useState(() => ({
     connected: searchParams.get('connected') === '1',
+    connectedPortal: searchParams.get('portal'),
     error: searchParams.get('error'),
   }));
 
@@ -48,23 +62,39 @@ export function SettingsSheets() {
     queryFn: () => api.sheets.status(),
     staleTime: 30_000,
   });
-  const isConnected = status.data?.connected ?? false;
+  // The API always answers with both, but never assume it: an older build (or a
+  // failed request) still shows the flat pair.
+  const portals: SheetsPortalStatusDto[] =
+    status.data?.portals ??
+    SHEETS_PORTALS.map((portal) => ({
+      portal,
+      label: portal === 'magenta' ? 'Job Portal' : 'Martial Arts',
+      purpose: '',
+      expectedEmail: null,
+      email: portal === 'default' ? (status.data?.email ?? null) : null,
+      connected: portal === 'default' && Boolean(status.data?.connected),
+      configured: Boolean(status.data?.configured),
+      missing: status.data?.missing ?? [],
+      projectId: null,
+    }));
+  const anyConnected = portals.some((p) => p.connected);
+  const martialArts = portals.find((p) => p.portal === 'default');
 
   const followUps = useQuery({
     queryKey: ['sheets', 'follow-ups'],
     queryFn: () => api.sheets.followUps(),
-    enabled: isConnected,
+    enabled: anyConnected,
     refetchInterval: 60_000,
   });
 
   const connect = useMutation({
-    mutationFn: () => api.sheets.connectUrl(),
+    mutationFn: (portal: SheetsPortal) => api.sheets.connectUrl(portal),
     onSuccess: ({ url }) => {
       window.location.href = url;
     },
   });
   const disconnect = useMutation({
-    mutationFn: () => api.sheets.disconnect(),
+    mutationFn: (portal: SheetsPortal) => api.sheets.disconnect(portal),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['sheets'] }),
   });
   const cancel = useMutation({
@@ -90,18 +120,24 @@ ${message.body}`);
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['sheets', 'follow-ups'] }),
   });
 
+  const connectedLabel = portals.find((p) => p.portal === oauthResult.connectedPortal)?.label;
+
   return (
     <section className="max-w-2xl space-y-4">
       <header>
         <h1 className="text-2xl font-semibold">Google Sheets &amp; Gmail</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Push post-call statuses to your spreadsheets and send 48-hour follow-up emails from Gmail.
+          Push post-call statuses to your spreadsheets and send follow-up emails. Two Google
+          accounts stay connected at once: the job portal works its own workbook, CV and job
+          applications, the martial-arts account does everything else.
         </p>
       </header>
 
       {oauthResult.connected && (
         <div className="rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-          Google account connected.
+          {connectedLabel
+            ? `${connectedLabel} Google account connected.`
+            : 'Google account connected.'}
         </div>
       )}
       {oauthResult.error && (
@@ -111,56 +147,81 @@ ${message.body}`);
       )}
 
       <div className="space-y-3 rounded border border-slate-200 bg-white p-4">
-        <h2 className="text-sm font-semibold text-slate-700">Connection</h2>
+        <h2 className="text-sm font-semibold text-slate-700">Connections</h2>
         {status.isLoading ? (
           <p className="text-sm text-slate-400">Checking…</p>
-        ) : isConnected ? (
-          <div className="space-y-2">
-            <p className="text-sm text-emerald-700">
-              Connected as{' '}
-              <span className="font-mono text-xs">{status.data?.email ?? 'unknown'}</span>.
-              Follow-up emails are sent from this address.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                if (
-                  window.confirm('Disconnect Google? Scheduled follow-up emails are cancelled.')
-                ) {
-                  disconnect.mutate();
-                }
-              }}
-              disabled={disconnect.isPending}
-              className="rounded border border-rose-300 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
-            >
-              {disconnect.isPending ? 'Disconnecting…' : 'Disconnect'}
-            </button>
-          </div>
         ) : (
-          <div className="space-y-2">
-            <p className="text-sm text-slate-600">
-              Not connected. Sign in with the Google account that owns your spreadsheets and allow
-              Sheets, the Drive file list and Gmail send.
-            </p>
-            {status.data && !status.data.configured && (
-              <p className="text-xs text-amber-700">
-                The API is missing {status.data.missing.join(', ')}, so connecting will fail.
-              </p>
-            )}
-            <button
-              type="button"
-              onClick={() => connect.mutate()}
-              disabled={connect.isPending}
-              className="rounded bg-indigo-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+          portals.map((p) => (
+            <div
+              key={p.portal}
+              className="flex flex-wrap items-start justify-between gap-3 border-t border-slate-100 pt-3 first:border-0 first:pt-0"
             >
-              {connect.isPending ? 'Redirecting…' : 'Connect Google account'}
-            </button>
-            {connect.isError && <p className="text-xs text-rose-700">{connect.error.message}</p>}
-          </div>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-slate-800">
+                  {p.label}
+                  {p.connected && p.email ? (
+                    <span className="ml-2 font-normal text-emerald-700">
+                      <span aria-hidden="true">✓</span> {p.email}
+                    </span>
+                  ) : (
+                    <span className="ml-2 font-normal text-slate-500">Not connected</span>
+                  )}
+                </p>
+                {p.purpose && <p className="text-xs text-slate-500">{p.purpose}</p>}
+                {p.configured ? (
+                  p.expectedEmail &&
+                  !p.connected && (
+                    <p className="text-xs text-slate-500">
+                      Connect <span className="font-mono">{p.expectedEmail}</span>.
+                    </p>
+                  )
+                ) : (
+                  <p className="text-xs text-amber-700">
+                    The API is missing {p.missing.join(', ')}, so connecting will fail.
+                  </p>
+                )}
+              </div>
+              <span className="flex shrink-0 gap-2">
+                <button
+                  type="button"
+                  onClick={() => connect.mutate(p.portal)}
+                  disabled={connect.isPending}
+                  className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {connect.isPending ? 'Redirecting…' : p.connected ? 'Reconnect' : 'Connect'}
+                </button>
+                {p.connected && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Disconnect ${p.label}? Its scheduled follow-up emails are cancelled.`,
+                        )
+                      ) {
+                        disconnect.mutate(p.portal);
+                      }
+                    }}
+                    disabled={disconnect.isPending}
+                    className="rounded border border-rose-300 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+                  >
+                    {disconnect.isPending ? 'Disconnecting…' : 'Disconnect'}
+                  </button>
+                )}
+              </span>
+            </div>
+          ))
         )}
+        {connect.isError && <p className="text-xs text-rose-700">{connect.error.message}</p>}
+        {disconnect.isError && <p className="text-xs text-rose-700">{disconnect.error.message}</p>}
+        <p className="text-xs text-slate-500">
+          Each account has its own Google Cloud OAuth client, so a reconnect never touches the other
+          one. The account a spreadsheet uses follows the spreadsheet itself: the job-portal
+          workbook is always written with the job portal&apos;s account.
+        </p>
       </div>
 
-      {isConnected && (
+      {anyConnected && (
         <div className="space-y-2 rounded border border-slate-200 bg-white p-4">
           <h2 className="text-sm font-semibold text-slate-700">Follow-up emails</h2>
           {followUps.data?.length === 0 && <p className="text-xs text-slate-500">None yet.</p>}
@@ -228,9 +289,9 @@ ${message.body}`);
         </div>
       )}
 
-      {isConnected && <BouncedAddresses />}
+      {anyConnected && <BouncedAddresses />}
 
-      {isConnected && (
+      {martialArts?.connected && (
         <div className="space-y-2 rounded border border-slate-200 bg-white p-4">
           <h2 className="text-sm font-semibold text-slate-700">Time zones</h2>
           <p className="text-xs text-slate-600">

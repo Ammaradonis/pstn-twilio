@@ -4,9 +4,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { SheetsService } from './sheets.service';
+import { connectionsPrisma } from './test-doubles';
 
 function service(rows: unknown[][], tabs = [{ sheetId: 1, title: 'Texas', columnCount: 26 }]) {
-  const svc = new SheetsService({} as never, {} as never, {} as never);
+  const svc = new SheetsService(connectionsPrisma() as never, {} as never, {} as never);
   vi.spyOn(svc, 'getAccessToken').mockResolvedValue('token');
   vi.spyOn(svc, 'fetchTabs').mockResolvedValue(tabs);
   vi.spyOn(svc, 'fetchRows').mockResolvedValue(rows as never);

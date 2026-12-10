@@ -15,11 +15,12 @@
 import { randomUUID } from 'crypto';
 
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { GoogleSheetsConnection, Prisma } from '@prisma/client';
 import {
   MORE_PHONE_NUMBERS_HEADER,
   pickFollowUpTemplate,
   pickJobSequence,
+  SHEETS_PORTALS,
   US_STATES,
   type PushCallResultDto,
   type SheetDialListDto,
@@ -27,6 +28,8 @@ import {
   type SheetsEmailStatus,
   type SheetsFollowUpDto,
   type SheetsMorePhoneNumbersDto,
+  type SheetsPortal,
+  type SheetsPortalStatusDto,
   type SheetsSpreadsheetDto,
   type SheetsStatusDto,
   type SheetsTimeZoneCheckDto,
@@ -43,6 +46,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 
 import type { FinderRowInput } from './email-finder.service';
+import { isJobSequence, sequenceLength } from './follow-up-sequences';
 import { rowRecord, type RowData } from './follow-up-vars';
 import { cleanProfile } from './school-profile';
 import {
@@ -51,7 +55,6 @@ import {
   resolveTimeZone,
   SheetsTimezoneService,
 } from './sheets-timezone.service';
-import { isJobSequence, sequenceLength } from './follow-up-sequences';
 import { SheetsConfig } from './sheets.config';
 import {
   a1,
@@ -100,9 +103,25 @@ const STATE_TTL_MS = 15 * 60_000;
 const SHEET_SNAPSHOT_TTL_MS = 5 * 60_000;
 const SHEET_SNAPSHOT_LIMIT = 6;
 
-type OAuthState = { u: string; exp: number; n: string };
+type OAuthState = { u: string; exp: number; n: string; p?: SheetsPortal };
 export type Cell = string | number | boolean | null | undefined;
 export type Row = Cell[];
+
+/**
+ * The portal that owns the job-application workbook. Everything the /magenta
+ * job portal touches — that workbook, the CV in its Drive, the application
+ * emails — belongs to aalkheder94@gmail.com, whatever page asked for it.
+ */
+const JOB_PORTAL: SheetsPortal = 'magenta';
+
+/**
+ * What the user is told when Google refuses a spreadsheet: the account holding
+ * the token cannot open the file. Google's own words ("The caller does not have
+ * permission") name neither the problem nor the fix, and after a reconnect of
+ * the other account they are simply confusing.
+ */
+export const NO_ACCESS_MESSAGE =
+  'This Google account cannot access the selected spreadsheet. Please choose another sheet on the Dial page.';
 
 /** One read of a tab: its dimensions, header row and every cell. */
 interface SheetSnapshot {
@@ -114,11 +133,44 @@ interface SheetSnapshot {
   rows: Row[];
 }
 
+/**
+ * Why a Sheets call failed:
+ *  - `no-access` — Google refused this spreadsheet (403/404 for the file): the
+ *    account whose token we used cannot open it.
+ *  - `token` — the grant itself is no good (revoked, expired, other client), so
+ *    the account has to be reconnected.
+ *  - `not-connected` — that portal has never been connected.
+ *  - `not-configured` — the API is missing the env vars for that portal's client.
+ *  - `unknown` — anything else (a real Google failure, quota, a bad range).
+ */
+export type SheetsErrorReason =
+  | 'no-access'
+  | 'token'
+  | 'not-connected'
+  | 'not-configured'
+  | 'unknown';
+
 export class SheetsUnavailableError extends Error {
-  constructor(msg: string) {
+  constructor(
+    msg: string,
+    readonly reason: SheetsErrorReason = 'unknown',
+  ) {
     super(msg);
     this.name = 'SheetsUnavailableError';
   }
+}
+
+/** Google refused the spreadsheet itself: the account cannot open the file. */
+export function isNoAccessError(err: unknown): boolean {
+  return err instanceof SheetsUnavailableError && err.reason === 'no-access';
+}
+
+/**
+ * The portal a stored connection belongs to. The column is free text, so a value
+ * this build does not know reads as the martial-arts account.
+ */
+export function portalOf(value: string | null | undefined): SheetsPortal {
+  return value === 'magenta' ? 'magenta' : 'default';
 }
 
 @Injectable()
@@ -131,6 +183,12 @@ export class SheetsService {
   private readonly snapshots = new Map<string, SheetSnapshot>();
   // Parallel dial-list/push requests share one in-flight read of the same tab.
   private readonly snapshotReads = new Map<string, Promise<SheetSnapshot>>();
+  /**
+   * Which portal could open a spreadsheet, learned from a successful read or
+   * from a Drive listing. It only saves the one failed request a wrong guess
+   * costs; the fallback in openSpreadsheet is what decides.
+   */
+  private readonly spreadsheetPortals = new Map<string, SheetsPortal>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -140,28 +198,70 @@ export class SheetsService {
 
   // ── OAuth ─────────────────────────────────────────────────────────────────
 
+  /** Both connections, so Settings can show one line per Google account. */
   async status(userId: string): Promise<SheetsConnectionStatusDto> {
-    const conn = await this.prisma.googleSheetsConnection.findUnique({ where: { userId } });
+    const connections = await this.prisma.googleSheetsConnection.findMany({ where: { userId } });
+    const portals = SHEETS_PORTALS.map((portal) =>
+      this.portalStatus(
+        portal,
+        connections.find((c) => c.portal === portal),
+      ),
+    );
+    // The flat fields describe "default", which is what the Dial page and every
+    // older caller mean by "connected".
+    const primary = portals[0]!;
     return {
-      connected: Boolean(conn),
-      email: conn?.googleEmail ?? null,
-      configured: this.cfg.isConfigured(),
-      missing: this.cfg.missing(),
-      client: this.cfg.clientName,
-      projectId: this.cfg.googleProjectId ?? null,
-      expectedEmail: this.cfg.googleAccountEmail ?? null,
+      connected: primary.connected,
+      email: primary.email,
+      configured: primary.configured,
+      missing: primary.missing,
+      client: primary.portal,
+      projectId: primary.projectId,
+      expectedEmail: primary.expectedEmail,
+      portals,
     };
   }
 
-  authorizationUrl(userId: string): string {
-    this.requireConfigured();
+  private portalStatus(
+    portal: SheetsPortal,
+    conn: GoogleSheetsConnection | undefined,
+  ): SheetsPortalStatusDto {
+    const client = this.cfg.client(portal);
+    return {
+      portal,
+      label: client.label,
+      purpose: client.purpose,
+      expectedEmail: client.expectedEmail ?? null,
+      email: conn?.googleEmail ?? null,
+      connected: Boolean(conn),
+      configured: this.cfg.isConfigured(portal),
+      missing: this.cfg.missing(portal),
+      projectId: client.projectId ?? null,
+    };
+  }
+
+  /** The account this portal is reserved for, for the messages that name it. */
+  private accountLabel(portal: SheetsPortal): string {
+    const client = this.cfg.client(portal);
+    const account = client.expectedEmail ? ` (${client.expectedEmail})` : '';
+    return `the ${client.label} account${account}`;
+  }
+
+  authorizationUrl(userId: string, portal: SheetsPortal = 'default'): string {
+    this.requireConfigured(portal);
+    const client = this.cfg.client(portal);
     const state = signPayload(
-      { u: userId, exp: Date.now() + STATE_TTL_MS, n: randomUUID() } satisfies OAuthState,
+      {
+        u: userId,
+        exp: Date.now() + STATE_TTL_MS,
+        n: randomUUID(),
+        p: portal,
+      } satisfies OAuthState,
       this.cfg.stateSigningSecret!,
     );
     const params = new URLSearchParams({
-      client_id: this.cfg.googleClientId!,
-      redirect_uri: this.cfg.oauthRedirectUri,
+      client_id: client.clientId!,
+      redirect_uri: client.redirectUri,
       response_type: 'code',
       scope: SCOPES.join(' '),
       access_type: 'offline',
@@ -169,20 +269,25 @@ export class SheetsService {
       include_granted_scopes: 'true',
       state,
     });
+    // Google treats this as a hint only, but it opens the chooser on the right
+    // account instead of whichever one happens to be signed in.
+    if (client.expectedEmail) params.set('login_hint', client.expectedEmail);
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
 
-  async completeAuthorization(code: string, state: string): Promise<void> {
-    this.requireConfigured();
+  async completeAuthorization(code: string, state: string): Promise<SheetsPortal> {
     const payload = verifySignedPayload<OAuthState>(state, this.cfg.stateSigningSecret!);
     if (!payload || payload.exp < Date.now()) {
       throw new SheetsUnavailableError('The Google sign-in link expired. Try connecting again.');
     }
+    const portal: SheetsPortal = payload.p === 'magenta' ? 'magenta' : 'default';
+    this.requireConfigured(portal);
+    const client = this.cfg.client(portal);
 
-    const tokens = await this.tokenRequest({
+    const tokens = await this.tokenRequest(portal, {
       grant_type: 'authorization_code',
       code,
-      redirect_uri: this.cfg.oauthRedirectUri,
+      redirect_uri: client.redirectUri,
     });
     if (!tokens.refresh_token) {
       throw new SheetsUnavailableError(
@@ -201,9 +306,10 @@ export class SheetsService {
 
     // The consent screen lets any signed-in Google account through, so the
     // account is checked here: a client reserved for one mailbox must not end up
-    // writing another person's Sheets.
+    // writing another person's Sheets. This is the check the single-connection
+    // version could not make — connecting the second account wiped the first.
     const googleEmail = emailFromIdToken(tokens.id_token);
-    const wrongAccount = accountMismatchError(this.cfg.googleAccountEmail, googleEmail);
+    const wrongAccount = accountMismatchError(client.expectedEmail, googleEmail);
     if (wrongAccount) throw new SheetsUnavailableError(wrongAccount);
 
     const data = {
@@ -212,22 +318,34 @@ export class SheetsService {
       scopes: granted,
     };
     await this.prisma.googleSheetsConnection.upsert({
-      where: { userId: payload.u },
-      create: { userId: payload.u, ...data },
+      where: { userId_portal: { userId: payload.u, portal } },
+      create: { userId: payload.u, portal, ...data },
       update: data,
     });
-    this.accessTokens.set(payload.u, {
+    this.accessTokens.set(this.tokenKey(payload.u, portal), {
       token: tokens.access_token,
       expiresAt: Date.now() + (Number(tokens.expires_in ?? 3600) - 60) * 1000,
     });
+    // The newly granted account can open files the other one could not: forget
+    // what earlier attempts learned, so the next call works it out again.
+    for (const key of [...this.spreadsheetPortals.keys()]) {
+      if (key.startsWith(`${payload.u}|`)) this.spreadsheetPortals.delete(key);
+    }
+    this.logger.log(`${this.cfg.client(portal).label} Google account connected (${googleEmail}).`);
+    return portal;
   }
 
-  async disconnect(userId: string): Promise<void> {
-    const conn = await this.prisma.googleSheetsConnection.findUnique({ where: { userId } });
+  /** Disconnect one portal; the other one's token is left alone. */
+  async disconnect(userId: string, portal: SheetsPortal = 'default'): Promise<void> {
+    const conn = await this.prisma.googleSheetsConnection.findUnique({
+      where: { userId_portal: { userId, portal } },
+    });
     if (!conn) return;
-    this.accessTokens.delete(userId);
+    this.accessTokens.delete(this.tokenKey(userId, portal));
     // Deleting the connection also drops its logs, including pending emails.
-    await this.prisma.googleSheetsConnection.delete({ where: { userId } });
+    await this.prisma.googleSheetsConnection.delete({
+      where: { userId_portal: { userId, portal } },
+    });
     try {
       const rt = decryptSecret(conn.refreshTokenEncrypted, this.cfg.tokenEncryptionKey!);
       await fetch('https://oauth2.googleapis.com/revoke', {
@@ -242,8 +360,148 @@ export class SheetsService {
 
   // ── Spreadsheet / tab listing ─────────────────────────────────────────────
 
-  async listSpreadsheets(userId: string): Promise<SheetsSpreadsheetDto[]> {
-    const token = await this.getAccessToken(userId);
+  // ── Which Google account works which spreadsheet ──────────────────────────
+
+  private tokenKey(userId: string, portal: SheetsPortal): string {
+    return `${userId}|${portal}`;
+  }
+
+  private spreadsheetKey(userId: string, spreadsheetId: string): string {
+    return `${userId}|${spreadsheetId}`;
+  }
+
+  /**
+   * The account a spreadsheet is expected to belong to: the job-application
+   * workbook always belongs to the job portal; anything else is whatever the
+   * last successful read taught us, and the martial-arts account until then.
+   * A guess — openSpreadsheet is what actually decides.
+   */
+  portalForSpreadsheet(userId: string, spreadsheetId: string): SheetsPortal {
+    if (spreadsheetId === this.cfg.jobSheetId) return JOB_PORTAL;
+    return this.spreadsheetPortals.get(this.spreadsheetKey(userId, spreadsheetId)) ?? 'default';
+  }
+
+  private learnPortal(userId: string, spreadsheetId: string, portal: SheetsPortal): void {
+    const key = this.spreadsheetKey(userId, spreadsheetId);
+    this.spreadsheetPortals.delete(key);
+    this.spreadsheetPortals.set(key, portal);
+    // A Drive listing remembers thousands of ids; the map is only a shortcut.
+    while (this.spreadsheetPortals.size > 500) {
+      const oldest = this.spreadsheetPortals.keys().next().value;
+      if (oldest === undefined) break;
+      this.spreadsheetPortals.delete(oldest);
+    }
+  }
+
+  async hasConnection(userId: string, portal: SheetsPortal): Promise<boolean> {
+    const conn = await this.prisma.googleSheetsConnection.findUnique({
+      where: { userId_portal: { userId, portal } },
+      select: { id: true },
+    });
+    return Boolean(conn);
+  }
+
+  private notConnectedError(portal: SheetsPortal): SheetsUnavailableError {
+    return new SheetsUnavailableError(
+      `Google Sheets is not connected for ${this.accountLabel(portal)}. Connect it in Settings → Google Sheets & Gmail.`,
+      'not-connected',
+    );
+  }
+
+  private noAccessError(spreadsheetId: string, cause?: unknown): SheetsUnavailableError {
+    this.logger.warn(
+      `No Google account could open spreadsheet ${spreadsheetId}` +
+        (cause instanceof Error ? `: ${cause.message}` : ''),
+    );
+    return new SheetsUnavailableError(NO_ACCESS_MESSAGE, 'no-access');
+  }
+
+  /**
+   * Open a spreadsheet under the account that can actually read it, and return
+   * the token, the portal and whatever the probe read.
+   *
+   * The job-application workbook always uses the job portal; everything else
+   * tries its likely account first and then the other one. That fallback is what
+   * survives two accounts being connected to one app: a sheet shared only with
+   * the operator's second mailbox stops being invisible, and a sheet whose
+   * account was never connected says so instead of Google's "The caller does not
+   * have permission".
+   *
+   * `probe` must be a read. It decides access, and its result is returned, so the
+   * caller does not pay for a second request.
+   */
+  async openSpreadsheet<T>(
+    userId: string,
+    spreadsheetId: string,
+    probe: (token: string) => Promise<T>,
+  ): Promise<{
+    portal: SheetsPortal;
+    token: string;
+    connection: { id: string; portal: string };
+    result: T;
+  }> {
+    const preferred = this.portalForSpreadsheet(userId, spreadsheetId);
+    const order: SheetsPortal[] = [preferred, preferred === 'magenta' ? 'default' : 'magenta'];
+    const failures: { portal: SheetsPortal; error: unknown }[] = [];
+    let connected = false;
+
+    for (const portal of order) {
+      if (!(await this.hasConnection(userId, portal))) {
+        failures.push({ portal, error: this.notConnectedError(portal) });
+        continue;
+      }
+      connected = true;
+      try {
+        const token = await this.getAccessToken(userId, portal);
+        const result = await probe(token);
+        const connection = await this.prisma.googleSheetsConnection.findUnique({
+          where: { userId_portal: { userId, portal } },
+          select: { id: true, portal: true },
+        });
+        if (!connection) {
+          failures.push({ portal, error: this.notConnectedError(portal) });
+          continue;
+        }
+        this.learnPortal(userId, spreadsheetId, portal);
+        return { portal, token, connection, result };
+      } catch (err) {
+        failures.push({ portal, error: err });
+        // A refusal of the file is worth a try under the other account; a real
+        // Google failure (quota, a bad range) would fail there too, and retrying
+        // it would only hide the message meant for the user.
+        if (!isNoAccessError(err)) break;
+      }
+    }
+
+    if (!connected) throw this.notConnectedError(preferred);
+    // Which failure to report. A missing or revoked connection is the thing the
+    // user can fix, and either may be why the file looks inaccessible; only when
+    // both accounts are present and both are refused is "choose another sheet"
+    // the whole truth.
+    const fixable = failures.find(
+      (f) =>
+        f.error instanceof SheetsUnavailableError &&
+        (f.error.reason === 'not-connected' || f.error.reason === 'token'),
+    );
+    if (fixable) {
+      this.logger.warn(
+        `Spreadsheet ${spreadsheetId} unreachable: ${(fixable.error as Error).message}`,
+      );
+      throw fixable.error;
+    }
+    const denied = failures.find((f) => isNoAccessError(f.error));
+    if (denied) throw this.noAccessError(spreadsheetId, denied.error);
+    // Nothing was refused: report the first real failure, not the fallback's.
+    throw failures[0]!.error;
+  }
+
+  // ── Spreadsheet / tab listing ─────────────────────────────────────────────
+
+  async listSpreadsheets(
+    userId: string,
+    portal: SheetsPortal = 'default',
+  ): Promise<SheetsSpreadsheetDto[]> {
+    const token = await this.getAccessToken(userId, portal);
     const out: SheetsSpreadsheetDto[] = [];
     let pageToken: string | undefined;
     do {
@@ -260,15 +518,28 @@ export class SheetsService {
         files?: { id: string; name: string }[];
         nextPageToken?: string;
       }>(token, url.toString(), 'list spreadsheets');
-      for (const f of body.files ?? []) out.push({ spreadsheetId: f.id, name: f.name });
+      for (const f of body.files ?? []) {
+        out.push({ spreadsheetId: f.id, name: f.name });
+        // This account can open it: no failed guess on the next push.
+        this.learnPortal(userId, f.id, portal);
+      }
       pageToken = body.nextPageToken;
     } while (pageToken && out.length < 5000);
     return out;
   }
 
-  async listSheetTabs(userId: string, spreadsheetId: string): Promise<SheetTabDto[]> {
-    const token = await this.getAccessToken(userId);
-    const tabs = await this.fetchTabs(token, spreadsheetId);
+  async listSheetTabs(
+    userId: string,
+    spreadsheetId: string,
+    portal?: SheetsPortal,
+  ): Promise<SheetTabDto[]> {
+    const tabs = portal
+      ? await this.fetchTabs(await this.getAccessToken(userId, portal), spreadsheetId)
+      : (
+          await this.openSpreadsheet(userId, spreadsheetId, (token) =>
+            this.fetchTabs(token, spreadsheetId),
+          )
+        ).result;
     return tabs.map(({ sheetId, title }) => ({ sheetId, title }));
   }
 
@@ -282,8 +553,10 @@ export class SheetsService {
     spreadsheetId: string,
     sheetTitle: string,
   ): Promise<SheetDialListDto> {
-    const token = await this.getAccessToken(userId);
-    const { cols, rows } = await this.snapshot(token, spreadsheetId, sheetTitle);
+    const open = await this.openSpreadsheet(userId, spreadsheetId, (token) =>
+      this.snapshot(token, spreadsheetId, sheetTitle),
+    );
+    const { cols, rows } = open.result;
     if (cols.phone === -1) return { sheetTitle, phoneColumn: null, rows: [] };
     const out: SheetDialListDto['rows'] = [];
     for (let i = 1; i < rows.length; i++) {
@@ -403,17 +676,16 @@ export class SheetsService {
    * runs alongside the follow-up bookkeeping instead of before it.
    */
   async pushCallResult(userId: string, dto: PushCallResultDto): Promise<SheetsStatusDto> {
-    const conn = await this.prisma.googleSheetsConnection.findUnique({
-      where: { userId },
-      select: { id: true },
-    });
-    if (!conn) throw new SheetsUnavailableError('Google Sheets is not connected.');
-    const token = await this.getAccessToken(userId);
-
     const target = nationalDigits(dto.destinationE164);
     if (!target)
       throw new SheetsUnavailableError(`"${dto.destinationE164}" is not a US/UK number.`);
 
+    // One read decides the account and supplies the tab: the snapshot is cached,
+    // so the lines below cost no second Google request.
+    const open = await this.openSpreadsheet(userId, dto.spreadsheetId, (token) =>
+      this.snapshot(token, dto.spreadsheetId, dto.sheetTitle),
+    );
+    const { token, connection: conn } = open;
     const snapshot = await this.snapshot(token, dto.spreadsheetId, dto.sheetTitle);
     const { rows, headers, cols } = snapshot;
     if (headers.length === 0) throw new NotFoundException(`"${dto.sheetTitle}" has no header row.`);
@@ -800,8 +1072,9 @@ export class SheetsService {
   ): Promise<RowData | null> {
     const target = nationalDigits(destinationE164);
     if (!target) return null;
-    const token = await this.getAccessToken(userId);
-    const rows = await this.fetchRows(token, spreadsheetId, sheetTitle);
+    const rows = await this.openSpreadsheet(userId, spreadsheetId, (token) =>
+      this.fetchRows(token, spreadsheetId, sheetTitle),
+    ).then((open) => open.result);
     const headers = (rows[0] ?? []).map(normalizeHeader);
     const cols = findColumns(headers);
     if (cols.phone === -1) return null;
@@ -819,8 +1092,9 @@ export class SheetsService {
     const key = `${spreadsheetId}|${sheetTitle}`;
     const hit = this.tabCache.get(key);
     if (hit && Date.now() - hit.at < maxAgeMs) return hit.rows;
-    const token = await this.getAccessToken(userId);
-    const rows = await this.fetchRows(token, spreadsheetId, sheetTitle);
+    const rows = await this.openSpreadsheet(userId, spreadsheetId, (token) =>
+      this.fetchRows(token, spreadsheetId, sheetTitle),
+    ).then((open) => open.result);
     const headers = (rows[0] ?? []).map(normalizeHeader);
     const records = rows.slice(1).map((row) => rowRecord(headers, row));
     this.tabCache.delete(key);
@@ -850,12 +1124,13 @@ export class SheetsService {
    * column that is empty in every row, exactly like the email finder's columns.
    */
   async morePhoneNumbersTabs(userId: string): Promise<SheetsMorePhoneNumbersDto> {
-    const token = await this.getAccessToken(userId);
     const spreadsheetId = this.cfg.conquestSheetId;
-    const [tabs, spreadsheetName] = await Promise.all([
+    const open = await this.openSpreadsheet(userId, spreadsheetId, (token) =>
       this.fetchTabs(token, spreadsheetId),
-      this.spreadsheetTitle(token, spreadsheetId),
-    ]);
+    );
+    const token = open.token;
+    const tabs = open.result;
+    const spreadsheetName = await this.spreadsheetTitle(token, spreadsheetId);
     const result: SheetsMorePhoneNumbersDto = {
       spreadsheetId,
       spreadsheetName,
@@ -992,9 +1267,16 @@ export class SheetsService {
   }
 
   async checkConquest(userId: string): Promise<SheetsTimeZoneCheckDto> {
-    const token = await this.getAccessToken(userId);
     const spreadsheetId = this.cfg.conquestSheetId;
-    const tabs = await this.fetchTabs(token, spreadsheetId);
+    const tabs = (
+      await this.openSpreadsheet(userId, spreadsheetId, (token) =>
+        this.fetchTabs(token, spreadsheetId),
+      )
+    ).result;
+    const token = await this.getAccessToken(
+      userId,
+      this.portalForSpreadsheet(userId, spreadsheetId),
+    );
 
     const addresses: { tab: string; row: number; address: string }[] = [];
     let noAddress = 0;
@@ -1120,63 +1402,103 @@ export class SheetsService {
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
     });
-    const body = (await res.json().catch(() => ({}))) as T & { error?: { message?: string } };
+    const body = (await res.json().catch(() => ({}))) as T & {
+      error?: { message?: string; status?: string };
+    };
     if (!res.ok) {
-      throw new SheetsUnavailableError(
-        `Google API error (${ctx}): ${body.error?.message ?? `HTTP ${res.status}`}`,
-      );
+      const detail = body.error?.message ?? `HTTP ${res.status}`;
+      const errorStatus = body.error?.status ?? '';
+      // A refused file is a different story from a bad range or a quota: the
+      // account whose token we hold cannot open this spreadsheet at all, and
+      // openSpreadsheet may be able to open it with the other account.
+      if (
+        res.status === 403 ||
+        res.status === 404 ||
+        errorStatus === 'PERMISSION_DENIED' ||
+        errorStatus === 'NOT_FOUND'
+      ) {
+        throw new SheetsUnavailableError(`Google API error (${ctx}): ${detail}`, 'no-access');
+      }
+      // The grant itself is no good: only a reconnect fixes that.
+      if (res.status === 401 || errorStatus === 'UNAUTHENTICATED') {
+        throw new SheetsUnavailableError(
+          tokenFailureMessage('invalid_grant', detail, 401),
+          'token',
+        );
+      }
+      throw new SheetsUnavailableError(`Google API error (${ctx}): ${detail}`);
     }
     return body;
   }
 
   // ── OAuth token management ────────────────────────────────────────────────
 
-  async hasScope(userId: string, scope: string): Promise<boolean> {
+  async hasScope(
+    userId: string,
+    scope: string,
+    portal: SheetsPortal = 'default',
+  ): Promise<boolean> {
     const conn = await this.prisma.googleSheetsConnection.findUnique({
-      where: { userId },
+      where: { userId_portal: { userId, portal } },
       select: { scopes: true },
     });
     return Boolean(conn?.scopes.split(/\s+/).includes(scope));
   }
 
-  /** Also used by GmailService: one grant covers Sheets and Gmail. */
-  async getAccessToken(userId: string): Promise<string> {
-    const cached = this.accessTokens.get(userId);
+  /**
+   * An access token for one portal's account. Also used by GmailService and
+   * CvService: one grant covers Sheets, Drive and Gmail for that account.
+   */
+  async getAccessToken(userId: string, portal: SheetsPortal = 'default'): Promise<string> {
+    const key = this.tokenKey(userId, portal);
+    const cached = this.accessTokens.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.token;
 
-    const conn = await this.prisma.googleSheetsConnection.findUnique({ where: { userId } });
-    if (!conn) throw new SheetsUnavailableError('Google Sheets is not connected.');
-    this.requireConfigured();
+    const conn = await this.prisma.googleSheetsConnection.findUnique({
+      where: { userId_portal: { userId, portal } },
+    });
+    if (!conn) throw this.notConnectedError(portal);
+    this.requireConfigured(portal);
     const rt = decryptSecret(conn.refreshTokenEncrypted, this.cfg.tokenEncryptionKey!);
-    const tokens = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: rt });
-    this.accessTokens.set(userId, {
+    const tokens = await this.tokenRequest(portal, {
+      grant_type: 'refresh_token',
+      refresh_token: rt,
+    });
+    this.accessTokens.set(key, {
       token: tokens.access_token,
       expiresAt: Date.now() + (Number(tokens.expires_in ?? 3600) - 60) * 1000,
     });
     return tokens.access_token;
   }
 
-  private requireConfigured(): void {
-    if (!this.cfg.isConfigured()) {
+  private requireConfigured(portal: SheetsPortal): void {
+    if (!this.cfg.isConfigured(portal)) {
       throw new SheetsUnavailableError(
-        `Google Sheets is not configured on the API: set ${this.cfg.missing().join(', ')}.`,
+        `Google Sheets is not configured on the API for ${this.accountLabel(portal)}: set ${this.cfg
+          .missing(portal)
+          .join(', ')}.`,
+        'not-configured',
       );
     }
   }
 
-  private async tokenRequest(params: Record<string, string>): Promise<{
+  private async tokenRequest(
+    portal: SheetsPortal,
+    params: Record<string, string>,
+  ): Promise<{
     access_token: string;
     refresh_token?: string;
     expires_in?: number;
     scope?: string;
     id_token?: string;
   }> {
+    const client = this.cfg.client(portal);
     const res = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        client_id: this.cfg.googleClientId!,
-        client_secret: this.cfg.googleClientSecret!,
+        client_id: client.clientId!,
+        client_secret: client.clientSecret!,
         ...params,
       }),
     });
@@ -1187,7 +1509,13 @@ export class SheetsService {
     };
     if (!res.ok || !body.access_token) {
       throw new SheetsUnavailableError(
-        tokenFailureMessage(body.error, body.error_description, res.status),
+        tokenFailureMessage(
+          body.error,
+          body.error_description,
+          res.status,
+          this.accountLabel(portal),
+        ),
+        'token',
       );
     }
     return body as { access_token: string };
@@ -1339,14 +1667,19 @@ export function buildCellValue(
  * expired grant is `invalid_grant`. Both mean the same thing in the UI: the
  * stored grant is no good to this client, so reconnect. Anything else is a real
  * failure and keeps Google's own words.
+ *
+ * `account` names which of the two connections needs reconnecting, e.g.
+ * "the Job Portal account (aalkheder94@gmail.com)".
  */
 export function tokenFailureMessage(
   error: string | undefined,
   description: string | undefined,
   status: number,
+  account?: string,
 ): string {
   if (error === 'invalid_grant' || error === 'unauthorized_client') {
-    return 'Google access was revoked, expired, or belongs to a different OAuth client. Reconnect in Settings → Google Sheets & Gmail.';
+    const who = account ? `Reconnect ${account} in` : 'Reconnect in';
+    return `Google access was revoked, expired, or belongs to a different OAuth client. ${who} Settings → Google Sheets & Gmail.`;
   }
   return `Google token request failed: ${description ?? error ?? status}`;
 }

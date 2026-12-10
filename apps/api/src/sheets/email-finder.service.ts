@@ -60,6 +60,7 @@ import {
   SheetsUnavailableError,
   findColumns,
   firstEmptyColumn,
+  isNoAccessError,
   rowAddress,
   text,
   type Columns,
@@ -284,8 +285,15 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
     sheetTitle: string,
     mode: FinderMode,
   ): Promise<EmailFinderStatusDto> {
-    const token = await this.sheets.getAccessToken(userId);
-    const rows = await this.sheets.fetchRows(token, spreadsheetId, sheetTitle);
+    // The account that can actually open this sheet, which is also the one every
+    // write-back will use. A sheet neither account can open stops here with the
+    // "cannot access the selected spreadsheet" message instead of queueing work
+    // that could never be written.
+    const rows = await this.sheets
+      .openSpreadsheet(userId, spreadsheetId, (token) =>
+        this.sheets.fetchRows(token, spreadsheetId, sheetTitle),
+      )
+      .then((open) => open.result);
     const cols = findColumns((rows[0] ?? []).map(normalizeHeader));
     if (cols.school === -1) {
       throw new SheetsUnavailableError(
@@ -413,9 +421,10 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
     // the moment it was turned on).
     const switchMode = mode === 'DEEPEN' || mode === 'PHONE';
     if (job.status === 'DONE' || (switchMode && job.status !== 'RUNNING')) {
+      // DONE starts over; a stopping note belongs to an earlier run.
       await this.prisma.emailFinderJob.update({
         where: { id: job.id },
-        data: { status: 'RUNNING', finishedAt: null },
+        data: { status: 'RUNNING', finishedAt: null, note: null },
       });
     }
     // Create the output columns as soon as a sheet is selected, even if no address is found.
@@ -676,6 +685,7 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       withProfile,
       ...(mode === 'DEEPEN' ? { deepen: await this.deepenStatus(job.id) } : {}),
       ...(mode === 'PHONE' ? { phones: await this.phoneStatus(job.id) } : {}),
+      note: job.note,
       workerOnline,
       workerLastSeen: lastSeen,
     };
@@ -684,7 +694,12 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
   async setStatus(userId: string, jobId: string, status: 'RUNNING' | 'PAUSED' | 'CANCELLED') {
     const job = await this.prisma.emailFinderJob.findFirst({ where: { id: jobId, userId } });
     if (!job) throw new NotFoundException('No email finder job with that id.');
-    await this.prisma.emailFinderJob.update({ where: { id: jobId }, data: { status } });
+    await this.prisma.emailFinderJob.update({
+      where: { id: jobId },
+      // Resuming clears the reason the job stopped; the words would be a lie
+      // once it runs again.
+      data: { status, ...(status === 'RUNNING' ? { note: null, finishedAt: null } : {}) },
+    });
     return this.status(userId, job.spreadsheetId, job.sheetTitle, job.mode as FinderMode);
   }
 
@@ -966,7 +981,14 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
               r.email || r.contactFormUrl || r.decisionMaker || cleanEnrichment(r.enrichment),
             ),
       );
-      if (useful.length > 0) await this.writeToSheet(job, useful);
+      if (useful.length > 0) {
+        try {
+          await this.writeToSheet(job, useful);
+        } catch (err) {
+          if (await this.stopIfSheetUnreachable(job, err)) return;
+          throw err;
+        }
+      }
     }
     if (rows.length > 0) {
       await this.prisma.emailFinderRow.updateMany({
@@ -975,6 +997,36 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       });
     }
     await this.finishIfComplete(jobId);
+  }
+
+  /**
+   * The destination workbook can no longer be opened by the account that wrote
+   * it. Retrying is pointless — every flush would fail the same way, once a
+   * minute, forever — so the queued jobs of that spreadsheet are cancelled with
+   * the reason kept on them. The rows themselves are untouched: picking the tab
+   * again once the account is reconnected restarts the job where it left off.
+   */
+  private async stopIfSheetUnreachable(
+    job: { id: string; userId: string; spreadsheetId: string },
+    err: unknown,
+  ): Promise<boolean> {
+    if (!isNoAccessError(err)) return false;
+    const note =
+      'Stopped: this Google account cannot access the destination spreadsheet. ' +
+      'Reconnect the account in Settings → Google Sheets & Gmail, then pick the tab again.';
+    const stopped = await this.prisma.emailFinderJob.updateMany({
+      where: {
+        userId: job.userId,
+        spreadsheetId: job.spreadsheetId,
+        status: { in: ['RUNNING', 'PAUSED'] },
+      },
+      data: { status: 'CANCELLED', finishedAt: new Date(), note },
+    });
+    this.logger.warn(
+      `Email finder: spreadsheet ${job.spreadsheetId} is no longer accessible; ` +
+        `stopped ${stopped.count} job(s) on it.`,
+    );
+    return true;
   }
 
   private async writeToSheet(
@@ -992,10 +1044,13 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
       phones?: string | null;
     }[],
   ): Promise<void> {
-    const token = await this.sheets.getAccessToken(job.userId);
-    const tab = (await this.sheets.fetchTabs(token, job.spreadsheetId)).find(
-      (t) => t.title === job.sheetTitle,
+    // The tab's list is the access check: it comes from whichever account can
+    // open the workbook, and its result tells us the tab still exists.
+    const open = await this.sheets.openSpreadsheet(job.userId, job.spreadsheetId, (token) =>
+      this.sheets.fetchTabs(token, job.spreadsheetId),
     );
+    const token = open.token;
+    const tab = open.result.find((t) => t.title === job.sheetTitle);
     if (!tab) throw new Error(`tab "${job.sheetTitle}" no longer exists`);
     // Addresses that bounced are never written back into the sheet.
     const bounced =

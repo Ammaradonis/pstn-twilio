@@ -14,6 +14,7 @@ import {
 } from './email-finder.service';
 import { findColumns, type SheetsService } from './sheets.service';
 import { normalizeHeader } from './sheets.util';
+import { openSpreadsheetAs } from './test-doubles';
 
 describe('email finder row identity and writes', () => {
   it('distinguishes same-name schools with no phone or website by address', () => {
@@ -59,6 +60,7 @@ describe('email finder row identity and writes', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('test'),
       fetchTabs: vi.fn().mockResolvedValue([{ title: 'Schools', sheetId: 1, columnCount: 20 }]),
       fetchRows: vi.fn().mockResolvedValue(sheetRows),
@@ -116,6 +118,7 @@ describe('email finder row identity and writes', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('test'),
       fetchTabs: vi.fn().mockResolvedValue([{ title: 'Schools', sheetId: 1, columnCount: 20 }]),
       fetchRows: vi.fn().mockResolvedValue(sheetRows),
@@ -196,6 +199,7 @@ describe('email finder row identity and writes', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('t'),
       fetchTabs: vi.fn().mockResolvedValue([{ title: 'California', sheetId: 1, columnCount: 30 }]),
       fetchRows: vi.fn().mockResolvedValue(sheetRows),
@@ -373,6 +377,7 @@ describe('social enrichment mode', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('test'),
       fetchTabs: vi.fn().mockResolvedValue([{ title: 'Texas', sheetId: 1, columnCount: 20 }]),
       fetchRows: vi.fn().mockResolvedValue(sheetRows),
@@ -516,6 +521,7 @@ describe('Deepen: more addresses for rows that already have one', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('t'),
       fetchRows: vi.fn().mockResolvedValue(rows),
       fetchTabs: vi.fn().mockResolvedValue([{ title: 'Texas', sheetId: 1, columnCount: 20 }]),
@@ -559,7 +565,7 @@ describe('Deepen: more addresses for rows that already have one', () => {
     await service.start('u', 'ss', 'Texas', 'DEEPEN');
     expect(prisma.emailFinderJob.update).toHaveBeenCalledWith({
       where: { id: 'deep-job' },
-      data: { status: 'RUNNING', finishedAt: null },
+      data: { status: 'RUNNING', finishedAt: null, note: null },
     });
   });
 
@@ -740,6 +746,7 @@ describe('Deepen: more addresses for rows that already have one', () => {
       },
     };
     const sheets = {
+      openSpreadsheet: openSpreadsheetAs(),
       getAccessToken: vi.fn().mockResolvedValue('t'),
       fetchTabs: vi.fn().mockResolvedValue([{ title: 'Texas', sheetId: 1, columnCount: 20 }]),
       fetchRows: vi.fn().mockResolvedValue(sheetRows),

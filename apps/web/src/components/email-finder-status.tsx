@@ -125,6 +125,21 @@ function StatusPanel({ start, data, toggle }: ReturnType<typeof useEmailFinderSt
           </ul>
         </details>
       )}
+      {s.note && (
+        <p className="flex flex-wrap items-center gap-2 text-rose-700">
+          <span>{s.note}</span>
+          {s.jobId && (
+            <button
+              type="button"
+              onClick={() => toggle.mutate('resume')}
+              disabled={toggle.isPending}
+              className="rounded border border-rose-300 bg-white px-2 py-0.5 hover:bg-rose-50 disabled:opacity-60"
+            >
+              Resume
+            </button>
+          )}
+        </p>
+      )}
     </div>
   );
 }

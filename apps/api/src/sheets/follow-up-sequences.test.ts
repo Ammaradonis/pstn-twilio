@@ -559,8 +559,11 @@ describe('SheetsFollowUpService sequence sweep', () => {
       hasReplyFrom: vi.fn().mockResolvedValue(null),
     };
     const { renderer: r } = renderer();
+    // The account a follow-up leaves from follows its workbook; these pushes are
+    // the martial-arts ones, so the stub answers "default".
+    const sheets = { portalForSpreadsheet: () => 'default' };
     return {
-      service: new SheetsFollowUpService(prisma as never, gmail as never, r),
+      service: new SheetsFollowUpService(prisma as never, gmail as never, r, sheets as never),
       prisma,
       gmail,
     };
@@ -575,8 +578,9 @@ describe('SheetsFollowUpService sequence sweep', () => {
       'owner@school.test',
       'it rang out at 3:28pm on Saturday',
       expect.stringContaining('(667) 220-6726'),
-      // Tagged for the send log, which is the Gmail recipient budget.
-      { source: 'follow-up', refId: 'log1', step: 1 },
+      // Tagged for the send log, which is the Gmail recipient budget, and for
+      // the account the message leaves from.
+      { source: 'follow-up', refId: 'log1', step: 1, portal: 'default' },
     );
     const update = prisma.sheetsPushLog.update.mock.calls.at(-1)![0];
     expect(update.data).toMatchObject({
@@ -594,7 +598,12 @@ describe('SheetsFollowUpService sequence sweep', () => {
     const { service, prisma, gmail } = sweepService(log);
     gmail.hasReplyFrom.mockResolvedValue(true);
     await service.sweep(new Date());
-    expect(gmail.hasReplyFrom).toHaveBeenCalledWith('u1', 'owner@school.test', US_CTX.callEndedAt);
+    expect(gmail.hasReplyFrom).toHaveBeenCalledWith(
+      'u1',
+      'owner@school.test',
+      US_CTX.callEndedAt,
+      'default',
+    );
     expect(gmail.send).not.toHaveBeenCalled();
     expect(prisma.sheetsPushLog.update.mock.calls.at(-1)![0].data).toEqual({
       emailStatus: 'REPLIED',
@@ -650,6 +659,7 @@ describe('SheetsFollowUpService sequence sweep', () => {
       'u1',
       'owner@school.test, coach@gmail.com',
       US_CTX.callEndedAt,
+      'default',
     );
     expect(gmail.send.mock.calls[0]![1]).toBe('owner@school.test, coach@gmail.com');
   });
@@ -697,7 +707,7 @@ describe('SheetsFollowUpService sequence sweep', () => {
       'owner@school.test',
       'closing the loop on Guetho Texas BJJ',
       expect.any(String),
-      { source: 'follow-up', refId: 'log1', step: 6 },
+      { source: 'follow-up', refId: 'log1', step: 6, portal: 'default' },
     );
     expect(prisma.sheetsPushLog.update.mock.calls.at(-1)![0].data).toMatchObject({
       emailStatus: 'SENT',

@@ -15,6 +15,7 @@ import type { RealtimeService } from '../realtime/realtime.service';
 import type { RedisService } from '../redis/redis.service';
 
 import type { SheetsService } from './sheets.service';
+import { openSpreadsheetAs } from './test-doubles';
 import { localHour, sendingWait, startOfLocalDay, windowOpen } from './whatsapp-schedule';
 import {
   dmProblems,
@@ -287,6 +288,7 @@ function service(prisma: ReturnType<typeof prismaStub>, sheets: Partial<SheetsSe
     service: new WhatsAppService(
       prisma as unknown as PrismaService,
       {
+        openSpreadsheet: openSpreadsheetAs(),
         getAccessToken: vi.fn().mockResolvedValue('t'),
         fetchRows: vi.fn().mockResolvedValue(SHEET),
         ...sheets,

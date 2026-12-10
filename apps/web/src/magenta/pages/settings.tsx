@@ -119,11 +119,13 @@ export function MagentaSettingsPage() {
         <h2 className="text-sm font-semibold text-slate-700">Sheet target</h2>
         <p className="text-xs text-slate-500">
           The tab whose numbers the Contacts page lists and whose rows the post-call statuses
-          update. It is the same selection the other Dial pages use.
+          update. The list is the job portal&apos;s own Google account, so these are the workbooks
+          it can open.
         </p>
         <SpreadsheetPicker
           spreadsheetId={target.spreadsheetId}
           sheetTitle={target.sheetTitle}
+          portal="magenta"
           onSpreadsheetChange={target.setSpreadsheet}
           onSheetTitleChange={target.setSheetTitle}
         />
@@ -134,8 +136,8 @@ export function MagentaSettingsPage() {
           </p>
         ) : (
           <p className="text-xs text-amber-800">
-            No spreadsheet chosen yet. Connect Google Sheets in the console settings if the list is
-            empty.
+            No spreadsheet chosen yet. Connect the Job Portal Google account in the console settings
+            if the list is empty.
           </p>
         )}
       </div>

@@ -30,6 +30,7 @@ import type {
   SheetsConnectionStatusDto,
   SheetsFollowUpDto,
   SheetsFollowUpMessageDto,
+  SheetsPortal,
   SheetsSpreadsheetDto,
   SheetsStatusDto,
   SheetsMorePhoneNumbersDto,
@@ -551,12 +552,24 @@ export const api = {
   },
 
   sheets: {
+    /** Both Google connections; `portals` has one entry per account. */
     status: () => request<SheetsConnectionStatusDto>('/sheets/status'),
-    connectUrl: () => request<{ url: string }>('/sheets/connect-url'),
-    disconnect: () => request<{ ok: true }>('/sheets', { method: 'DELETE' }),
-    listSpreadsheets: () => request<SheetsSpreadsheetDto[]>('/sheets/spreadsheets'),
-    listTabs: (spreadsheetId: string) =>
-      request<SheetTabDto[]>(`/sheets/tabs/${encodeURIComponent(spreadsheetId)}`),
+    /**
+     * The consent URL for one Google account. "default" is the martial-arts
+     * account, "magenta" the job portal's; each has its own OAuth client, so the
+     * portal must be named.
+     */
+    connectUrl: (portal: SheetsPortal = 'default') =>
+      request<{ url: string }>(`/sheets/connect-url?portal=${portal}`),
+    disconnect: (portal: SheetsPortal = 'default') =>
+      request<{ ok: true }>(`/sheets?portal=${portal}`, { method: 'DELETE' }),
+    /** The Drive list is per account, so the picker names the portal it works as. */
+    listSpreadsheets: (portal: SheetsPortal = 'default') =>
+      request<SheetsSpreadsheetDto[]>(`/sheets/spreadsheets?portal=${portal}`),
+    listTabs: (spreadsheetId: string, portal?: SheetsPortal) =>
+      request<SheetTabDto[]>(
+        `/sheets/tabs/${encodeURIComponent(spreadsheetId)}${portal ? `?portal=${portal}` : ''}`,
+      ),
     dialList: (spreadsheetId: string, sheetTitle: string) =>
       request<SheetDialListDto>(
         `/sheets/dial-list/${encodeURIComponent(spreadsheetId)}?tab=${encodeURIComponent(sheetTitle)}`,
