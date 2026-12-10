@@ -360,9 +360,24 @@ describe('Sheets OAuth clients', () => {
     expect(cfg.missing('default')).toEqual([
       'GOOGLE_CLOUD_CLIENT_ID',
       'GOOGLE_CLOUD_CLIENT_SECRET',
-      'GOOGLE_CLOUD_ACCOUNT_EMAIL',
     ]);
     expect(cfg.isConfigured('default')).toBe(false);
+  });
+
+  // The account email is a guard, not a credential: a deploy that has not added
+  // it yet must still be able to connect (and then be told which account to use).
+  it('connects without the account email, and refuses the wrong account once it is set', () => {
+    const cfg = configWith({
+      GOOGLE_CLOUD_CLIENT_ID: 'martial-client',
+      GOOGLE_CLOUD_CLIENT_SECRET: 'martial-secret',
+      TOKEN_ENCRYPTION_KEY: 'k',
+      JWT_SECRET: 'j',
+    });
+    expect(cfg.isConfigured('default')).toBe(true);
+    expect(cfg.client('default').expectedEmail).toBeUndefined();
+    expect(
+      accountMismatchError(cfg.client('default').expectedEmail, 'anyone@gmail.com'),
+    ).toBeNull();
   });
 
   it('is ready once its own client is set, with the shared callback', () => {

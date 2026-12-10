@@ -126,7 +126,12 @@ export function SignalwireApp() {
         <Route path="math-house" element={<MathHousePage softphone="signalwire" />} />
         <Route path="diagnostics" element={<SwDiagnosticsPage />} />
         {role === 'OWNER' && <Route path="owner" element={<SwAdminPage />} />}
-        <Route path="*" element={<Navigate to="dial" replace />} />
+        {/* Absolute, not relative: inside a splat route a relative `to="dial"`
+            resolves against the path that did not match, so an admin opening
+            /signalwire/owner (no Owner route for them) was sent to
+            /signalwire/owner/dial, which matched here again, and so on — a
+            redirect loop that froze the tab. */}
+        <Route path="*" element={<Navigate to="/signalwire/dial" replace />} />
       </Routes>
       <p className="sr-only" aria-live="polite">
         Realtime {realtime}

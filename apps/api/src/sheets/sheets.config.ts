@@ -83,13 +83,20 @@ export class SheetsConfig {
     };
   }
 
-  /** The env names this portal still needs; empty when it can connect. */
+  /**
+   * The env names this portal still needs; empty when it can connect.
+   *
+   * The account email is not one of them: it is a guard, not a credential. When
+   * it is set a connect that picked another Google account is refused; when it
+   * is absent the connect goes through and the account is whatever was chosen on
+   * Google's own consent screen. Requiring it would make a deploy that has not
+   * added the variable yet unable to connect at all — the opposite of the point.
+   */
   missing(portal: SheetsPortal): string[] {
     const client = this.client(portal);
     const required: [string, string | undefined][] = [
       [client.keys.clientId, client.clientId],
       [client.keys.clientSecret, client.clientSecret],
-      [client.keys.accountEmail, client.expectedEmail],
       ['TOKEN_ENCRYPTION_KEY', this.tokenEncryptionKey],
       ['JWT_SECRET', this.stateSigningSecret],
     ];

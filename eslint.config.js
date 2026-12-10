@@ -127,7 +127,12 @@ export default [
     },
   },
   {
-    files: ['scripts/**/*.{js,cjs}', 'workers/**/*.cjs'],
+    // Node helper scripts that are CommonJS on purpose: `require`, `module`,
+    // `process` and `__dirname` are the language here. `infra/jobs` runs on the
+    // FreeSWITCH host, which has no build step and loads these files directly —
+    // without this override `pnpm lint` failed on them and the deploy job never
+    // ran (CI runs lint before it deploys).
+    files: ['scripts/**/*.{js,cjs}', 'workers/**/*.cjs', 'infra/**/*.cjs'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'commonjs',

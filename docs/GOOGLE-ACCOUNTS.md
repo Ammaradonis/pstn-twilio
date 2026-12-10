@@ -74,9 +74,13 @@ reconnecting continues where it stopped instead of starting over.
    refresh (the Settings row says so, or a send fails with "Reconnect the Job
    Portal account").
 4. Both rows show ✓ at the same time. Nothing has to be switched over.
-5. Re-pick the tab you were working on; its cancelled finder job restarts.
+5. A cancelled finder job keeps its note and its Resume button; press Resume (or
+   start the tab again) once both accounts are back.
 
-Environment: `GOOGLE_CLOUD_ACCOUNT_EMAIL` and `GOOGLE_MAGENTA_ACCOUNT_EMAIL` are
-required for their portal to be considered configured, and both clients must have
-the same redirect URI registered
+Environment: each portal needs its own client pair
+(`GOOGLE_CLOUD_CLIENT_ID`/`_SECRET`, `GOOGLE_MAGENTA_CLIENT_ID`/`_SECRET`), and
+both clients must have the same redirect URI registered
 (`<api base url>/webhooks/google-sheets/oauth/callback`).
+`GOOGLE_CLOUD_ACCOUNT_EMAIL` / `GOOGLE_MAGENTA_ACCOUNT_EMAIL` are optional
+guards: when set, a connect that picked a different Google account is refused
+instead of writing the wrong person's sheets.

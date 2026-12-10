@@ -113,8 +113,10 @@ describe('SignalWire portal frame', () => {
     const select = screen.getAllByRole('combobox')[0] as HTMLSelectElement;
     expect(select.value).toBe('cid1');
     expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
-      '(509) 300-4000 · Main',
-      '(509) 300-4001',
+      // formatPhone() writes U.S. numbers with their country code: the operator
+      // runs an Austrian line and dials these, so +1 is the honest label.
+      '+1 (509) 300-4000 · Main',
+      '+1 (509) 300-4001',
     ]);
     fireEvent.change(select, { target: { value: 'cid2' } });
     expect(useSwLineStore.getState().lineId).toBe('cid2');
