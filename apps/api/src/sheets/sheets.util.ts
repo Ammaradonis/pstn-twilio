@@ -5,10 +5,27 @@
 import { type DialingCountry, MORE_PHONE_NUMBERS_LIMIT } from '@pstn-twilio/shared';
 
 /**
- * Format a moment as "5:45pm" in the given IANA time zone. Intl applies the
- * zone's DST rules for that date, so clock changes need no special handling.
+ * Zones whose readers write the clock the other way round. Vienna reads "17:45",
+ * never "5:45pm", and the status cell is read by the person who was called.
+ */
+const HOUR24_ZONES = new Set(['Europe/Vienna']);
+
+/**
+ * Format a moment as "5:45pm" — or "17:45" in a zone that reads a 24-hour
+ * clock — in the given IANA time zone. Intl applies the zone's DST rules for
+ * that date, so clock changes need no special handling.
  */
 export function formatLocalTime(date: Date, timeZone: string): string {
+  if (HOUR24_ZONES.has(timeZone)) {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    return `${get('hour')}:${get('minute')}`;
+  }
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hour: 'numeric',

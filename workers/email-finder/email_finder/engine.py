@@ -71,6 +71,11 @@ _nlp_lock = asyncio.Lock()
 
 UK_POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b", re.I)
 US_STATE_ZIP = re.compile(r",?\s*\b([A-Z]{2})\s+(\d{5})(?:-\d{4})?\s*$")
+# Austria writes a four-digit postcode before the town ("1230 Wien"), and a row
+# that comes from a Google Maps export ends its address with the country name.
+AUSTRIA_ADDRESS = re.compile(
+    r"\bAustria\b|\bÖsterreich\b|\b\d{4}\s+(?:Wien|Graz|Linz|Salzburg|Innsbruck|Klagenfurt)\b", re.I
+)
 GENERIC_TITLE_WORDS = {
     "the", "and", "of", "in", "at", "for", "&", "martial", "arts", "art", "academy", "club", "school",
     "studio", "dojo", "gym", "centre", "center", "karate", "taekwondo", "jiu", "jitsu", "jiujitsu",
@@ -388,8 +393,15 @@ class _Job:
         self.country = (
             "GB"
             if row.phone.replace(" ", "").startswith("+44") or UK_POSTCODE.search(row.address)
+            else "AT"
+            if row.phone.replace(" ", "").startswith("+43") or AUSTRIA_ADDRESS.search(row.address)
             else "US"
         )
+        # The country-signed national form: the row's own number is what every
+        # quoted search and every "is this the school's number" check compares to.
+        from .phones import national_digits  # deferred: phones imports this module
+
+        self.phone_digits = national_digits(row.phone, self.country) or re.sub(r"\D", "", row.phone)
         self.town, self.street = _locality(row.address, self.country)
         self.tokens = _title_tokens(row.title)
         self.phone_digits = re.sub(r"\D", "", row.phone)[-10:]
@@ -1799,11 +1811,26 @@ def _origin_key(url: str) -> str:
 
 
 def _phone_variants(digits: str, country: str) -> list[str]:
-    """The ways a 10-digit number is usually written, for an exact-phrase search."""
-    if len(digits) != 10:
+    """The ways a sheet's number is usually written, for an exact-phrase search.
+
+    Accepts the national form with or without its trunk 0, because the engine
+    hands over what the API stored and older callers strip it.
+    """
+    if country == "AT":
+        rest = digits[1:] if digits.startswith("0") else digits
+        if 6 <= len(rest) <= 12:
+            # A Vienna number splits after its 1; elsewhere after the area code.
+            if rest.startswith("1"):
+                return [f"01 {rest[1:4]} {rest[4:]}", f"+43 1 {rest[1:4]} {rest[4:]}"]
+            return [f"0{rest[:3]} {rest[3:]}", f"+43 {rest[:3]} {rest[3:]}"]
         return []
     if country == "GB":
-        return [f"0{digits}", f"0{digits[:4]} {digits[4:]}"]
+        national = digits[1:] if digits.startswith("0") and len(digits) == 11 else digits
+        if len(national) == 10:
+            return [f"0{national}", f"0{national[:4]} {national[4:]}"]
+        return []
+    if len(digits) != 10:
+        return []
     a, b, c = digits[:3], digits[3:6], digits[6:]
     return [f"({a}) {b}-{c}", f"{a}-{b}-{c}", f"{a}.{b}.{c}"]
 
@@ -1857,7 +1884,12 @@ def _locality(address: str, country: str) -> tuple[str | None, str | None]:
     if not parts:
         return None, None
     street = next((p for p in parts if re.search(r"\d", p) and re.search(r"[A-Za-z]{3,}", p)), parts[0])
-    if country == "GB":
+    if country == "AT":
+        # "Breitenfurter Str. 213, 1230 Wien, Austria": the postcode sits before
+        # the town, and the country name is the last part.
+        tail = parts[-2] if len(parts) >= 3 else parts[-1]
+        town = re.sub(r"^\d{4}\s+", "", tail).strip() or None
+    elif country == "GB":
         last = UK_POSTCODE.sub("", parts[-1]).strip()
         town = last or (parts[-2] if len(parts) > 1 else None)
     else:

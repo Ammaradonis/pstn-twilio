@@ -130,6 +130,19 @@ describe('addresses and time zones', () => {
     expect(formatLocalTime(new Date('2026-07-01T00:05:00Z'), 'America/New_York')).toBe('8:05pm');
   });
 
+  it('reads the clock the Austrian way, 24 hours, without touching the others', () => {
+    // Vienna is UTC+2 in summer, +1 in winter: 15:45Z and 16:45Z are 17:45 local.
+    expect(formatLocalTime(new Date('2026-10-24T15:45:00Z'), 'Europe/Vienna')).toBe('17:45');
+    expect(formatLocalTime(new Date('2026-12-01T16:45:00Z'), 'Europe/Vienna')).toBe('17:45');
+    // Midnight is 00:00, never 24:00.
+    expect(formatLocalTime(new Date('2026-12-01T23:05:00Z'), 'Europe/Vienna')).toBe('00:05');
+    expect(formatStatusTime(new Date('2026-10-24T15:45:00Z'), 'Europe/Vienna')).toBe(
+      '17:45 on a Saturday',
+    );
+    // The US and UK keep the shape their readers expect.
+    expect(formatLocalTime(new Date('2026-10-24T16:45:00Z'), 'Europe/London')).toBe('5:45pm');
+  });
+
   it('formats status time with weekday', () => {
     // 2026-10-25 is a Sunday (17:40 UTC is 5:40pm London GMT after DST ends)
     expect(formatStatusTime(new Date('2026-10-25T17:40:00Z'), 'Europe/London')).toBe(

@@ -34,14 +34,22 @@ def wa_digits(raw: str | None, country: str = "US") -> str | None:
             return digits
         if len(digits) == 12 and digits.startswith("44"):
             return digits
+        if len(digits) == 12 and digits.startswith("43"):
+            return digits
         if len(digits) == 10:
             return ("44" if country == "GB" else "1") + digits
         if 8 <= len(digits) <= 15:
             return digits
         return None
-    # A national number: the trunk 0 only exists nationally.
+    # A national number: the trunk 0 only exists nationally. Austria keeps that
+    # trunk 0 too, and an Austrian mobile is 0 + 10 digits starting 05/06, which
+    # no UK number is.
+    if len(digits) == 11 and digits[:2] in ("05", "06"):
+        return "43" + digits[1:]
     if len(digits) == 11:
         return "44" + digits[1:]
+    if country == "AT" and 7 <= len(digits) <= 12:
+        return "43" + digits[1:]
     if len(digits) == 10:
         return ("44" if country == "GB" else "1") + digits
     return None
