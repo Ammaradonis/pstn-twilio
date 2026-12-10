@@ -130,6 +130,12 @@ export interface SheetsConnectionStatusDto {
   configured: boolean;
   /** API settings still to be set (e.g. GOOGLE_CLOUD_CLIENT_SECRET). */
   missing: string[];
+  /** Which OAuth client the API is using: the magenta project, or the original. */
+  client?: 'magenta' | 'default';
+  /** The Google Cloud project behind `client`, so the switch is visible. */
+  projectId?: string | null;
+  /** The account that client is reserved for; a connect with another is refused. */
+  expectedEmail?: string | null;
 }
 
 export interface SheetsFollowUpDto {

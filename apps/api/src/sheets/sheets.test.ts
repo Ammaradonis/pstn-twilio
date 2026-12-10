@@ -11,7 +11,7 @@ import { hasSequence, loadSequence } from './follow-up-sequences';
 import { encodeMessage } from './gmail.service';
 import { parseUsAddress, resolveTimeZone } from './sheets-timezone.service';
 import { SheetsConfig } from './sheets.config';
-import { buildCellValue } from './sheets.service';
+import { accountMismatchError, buildCellValue } from './sheets.service';
 import {
   a1,
   cellHasPhone,
@@ -326,6 +326,70 @@ describe('Sheets OAuth client', () => {
     expect(cfg.googleClientId).toBe('sheets-client');
     expect(cfg.oauthRedirectUri).toBe(
       'https://api.bestsoftphone.site/webhooks/google-sheets/oauth/callback',
+    );
+  });
+
+  it('hands the whole job to the magenta project once either half of its pair is set', () => {
+    const cfg = configWith({
+      GOOGLE_CLOUD_CLIENT_ID: 'old-client',
+      GOOGLE_CLOUD_CLIENT_SECRET: 'old-secret',
+      GOOGLE_MAGENTA_PROJECT_ID: 'magenta-softphone',
+      GOOGLE_MAGENTA_CLIENT_ID: 'magenta-client',
+      GOOGLE_MAGENTA_CLIENT_SECRET: 'magenta-secret',
+      GOOGLE_MAGENTA_ACCOUNT_EMAIL: 'aalkheder94@gmail.com',
+      GOOGLE_MAGENTA_SHEETS_OAUTH_REDIRECT_URI:
+        'https://api.bestsoftphone.site/webhooks/google-sheets/oauth/callback',
+      TOKEN_ENCRYPTION_KEY: 'k',
+      JWT_SECRET: 'j',
+    });
+    expect(cfg.usesMagentaClient).toBe(true);
+    expect(cfg.clientName).toBe('magenta');
+    expect(cfg.googleClientId).toBe('magenta-client');
+    expect(cfg.googleClientSecret).toBe('magenta-secret');
+    expect(cfg.googleProjectId).toBe('magenta-softphone');
+    expect(cfg.googleAccountEmail).toBe('aalkheder94@gmail.com');
+    expect(cfg.oauthRedirectUri).toBe(
+      'https://api.bestsoftphone.site/webhooks/google-sheets/oauth/callback',
+    );
+    expect(cfg.isConfigured()).toBe(true);
+  });
+
+  // A magenta id paired with the old secret is the one misconfiguration Google
+  // only reports as invalid_client, so the pair must never be mixed.
+  it('reports a half-filled magenta block instead of borrowing the old secret', () => {
+    const cfg = configWith({
+      GOOGLE_CLOUD_CLIENT_ID: 'old-client',
+      GOOGLE_CLOUD_CLIENT_SECRET: 'old-secret',
+      GOOGLE_MAGENTA_CLIENT_ID: 'magenta-client',
+      TOKEN_ENCRYPTION_KEY: 'k',
+      JWT_SECRET: 'j',
+    });
+    expect(cfg.googleClientId).toBe('magenta-client');
+    expect(cfg.googleClientSecret).toBeUndefined();
+    expect(cfg.missing()).toEqual(['GOOGLE_MAGENTA_CLIENT_SECRET']);
+    expect(cfg.isConfigured()).toBe(false);
+  });
+
+  it('keeps the original project when the magenta block is empty', () => {
+    const cfg = configWith({
+      GOOGLE_CLOUD_CLIENT_ID: 'old-client',
+      GOOGLE_CLOUD_CLIENT_SECRET: 'old-secret',
+      TOKEN_ENCRYPTION_KEY: 'k',
+      JWT_SECRET: 'j',
+    });
+    expect(cfg.clientName).toBe('default');
+    expect(cfg.googleClientId).toBe('old-client');
+    expect(cfg.googleAccountEmail).toBeUndefined();
+  });
+
+  it('refuses a connect that picked another Google account', () => {
+    expect(accountMismatchError('aalkheder94@gmail.com', 'aalkheder94@gmail.com')).toBeNull();
+    expect(accountMismatchError('Aalkheder94@Gmail.com', 'aalkheder94@gmail.com')).toBeNull();
+    // Nothing to compare against: Google did not return an email, or none is pinned.
+    expect(accountMismatchError(undefined, 'someone@gmail.com')).toBeNull();
+    expect(accountMismatchError('aalkheder94@gmail.com', null)).toBeNull();
+    expect(accountMismatchError('aalkheder94@gmail.com', 'ammar.webalchemist@gmail.com')).toBe(
+      'That was ammar.webalchemist@gmail.com. Connect aalkheder94@gmail.com instead: this API uses the Google Cloud project that belongs to it.',
     );
   });
 });

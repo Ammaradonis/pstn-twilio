@@ -67,13 +67,17 @@ import { personaliseStatus } from './status-sentences';
 
 // Optional: lets the follow-up sweep see replies and stop a sequence.
 export const GMAIL_READ_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+// Requested so the consent covers Docs while the user is already there; nothing
+// reads a Doc yet, so a connect that declines it still counts as a success.
+export const DOCS_SCOPE = 'https://www.googleapis.com/auth/documents';
+const OPTIONAL_SCOPES = [GMAIL_READ_SCOPE, DOCS_SCOPE];
 const SCOPES = [
   'openid',
   'email',
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/drive.metadata.readonly',
   'https://www.googleapis.com/auth/gmail.send',
-  GMAIL_READ_SCOPE,
+  ...OPTIONAL_SCOPES,
 ];
 
 const STATUS_HEADER = 'Status';
@@ -135,6 +139,9 @@ export class SheetsService {
       email: conn?.googleEmail ?? null,
       configured: this.cfg.isConfigured(),
       missing: this.cfg.missing(),
+      client: this.cfg.clientName,
+      projectId: this.cfg.googleProjectId ?? null,
+      expectedEmail: this.cfg.googleAccountEmail ?? null,
     };
   }
 
@@ -176,7 +183,7 @@ export class SheetsService {
     }
     const granted = String(tokens.scope ?? '');
     const missing = SCOPES.filter(
-      (s) => s.startsWith('https://') && s !== GMAIL_READ_SCOPE && !granted.includes(s),
+      (s) => s.startsWith('https://') && !OPTIONAL_SCOPES.includes(s) && !granted.includes(s),
     );
     if (missing.length > 0) {
       throw new SheetsUnavailableError(
@@ -184,8 +191,15 @@ export class SheetsService {
       );
     }
 
+    // The consent screen lets any signed-in Google account through, so the
+    // account is checked here: a client reserved for one mailbox must not end up
+    // writing another person's Sheets.
+    const googleEmail = emailFromIdToken(tokens.id_token);
+    const wrongAccount = accountMismatchError(this.cfg.googleAccountEmail, googleEmail);
+    if (wrongAccount) throw new SheetsUnavailableError(wrongAccount);
+
     const data = {
-      googleEmail: emailFromIdToken(tokens.id_token),
+      googleEmail,
       refreshTokenEncrypted: encryptSecret(tokens.refresh_token, this.cfg.tokenEncryptionKey!),
       scopes: granted,
     };
@@ -1152,7 +1166,7 @@ export class SheetsService {
     if (!res.ok || !body.access_token) {
       throw new SheetsUnavailableError(
         body.error === 'invalid_grant'
-          ? 'Google access was revoked or expired. Reconnect in Settings → Google Sheets & Gmail.'
+          ? 'Google access was revoked, expired, or belongs to a different OAuth client. Reconnect in Settings → Google Sheets & Gmail.'
           : `Google token request failed: ${body.error_description ?? body.error ?? res.status}`,
       );
     }
@@ -1295,6 +1309,21 @@ export function buildCellValue(
   if (personal.length) parts.push(personal.join(' '));
   parts.push(`from: ${stripCountryCode(dto.callerE164)}`, `time: ${localTime}`);
   return parts.join(', ');
+}
+
+/**
+ * The message for a Google connect that picked the wrong account, or null when
+ * it is the account the OAuth client is reserved for. Google's consent screen
+ * offers every account signed into the browser, so the wrong pick is a slip,
+ * not an attack — but it would write another person's Sheets either way.
+ */
+export function accountMismatchError(
+  expected: string | undefined,
+  connected: string | null | undefined,
+): string | null {
+  if (!expected || !connected) return null;
+  if (connected.trim().toLowerCase() === expected.trim().toLowerCase()) return null;
+  return `That was ${connected}. Connect ${expected} instead: this API uses the Google Cloud project that belongs to it.`;
 }
 
 export function text(cell: Cell): string {
