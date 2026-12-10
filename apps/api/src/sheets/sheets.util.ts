@@ -2,7 +2,7 @@
  * Small pure helpers for the Sheets module.
  */
 
-import { MORE_PHONE_NUMBERS_LIMIT } from '@pstn-twilio/shared';
+import { type DialingCountry, MORE_PHONE_NUMBERS_LIMIT } from '@pstn-twilio/shared';
 
 /**
  * Format a moment as "5:45pm" in the given IANA time zone. Intl applies the
@@ -40,15 +40,45 @@ export function stripCountryCode(e164: string): string {
   return nationalDigits(e164) ?? e164.replace(/\D/g, '');
 }
 
+/** Austria's country code. Its national form keeps the trunk 0: +43 1 53113 → 0153113. */
+const AT_COUNTRY_CODE = '43';
+
+/** A date ("01.03.2026") is not a phone number, even when its digits start with 0. */
+const DATE_IN_TEXT = /^\s*\d{1,2}\s*[./]\s*\d{1,2}\s*[./]\s*\d{2,4}\s*$/;
+
 /**
- * National digits of a US/UK number written in any common format, so that
- * "+1 (205) 555-1234", "205.555.1234" and "12055551234" all compare equal,
- * as do "+44 20 4572 6501" and "020 4572 6501". Returns null for text that
- * isn't a plausible phone number.
+ * Austria written with its country code, as national digits: "+43 1 53113" →
+ * "0153113", "+43 664 1234567" → "06641234567", "+43 (0)1 53113" → "0153113".
+ * Only ever called for input that spells out "+43" or "0043": a bare
+ * "4312345678" is a NANP number with area code 431, not Vienna.
  */
-export function nationalDigits(raw: string): string | null {
+function austrianNational(digits: string): string | null {
+  let rest = digits.slice(AT_COUNTRY_CODE.length);
+  // The trunk 0 written in brackets after the country code is not part of it.
+  if (rest.startsWith('0')) rest = rest.slice(1);
+  if (rest.length < 4 || rest.length > 12) return null;
+  return `0${rest}`;
+}
+
+/**
+ * National digits of a US, UK or Austrian number written in any common format,
+ * so that "+1 (205) 555-1234", "205.555.1234" and "12055551234" all compare
+ * equal, as do "+44 20 4572 6501" and "020 4572 6501", and "+43 1 53113" and
+ * "01 531 13". Returns null for text that isn't a plausible phone number.
+ *
+ * `country` is only needed for a number written the national way, with no
+ * country code to read: "01 531 13" and "0664 1234567" are Austrian, and only
+ * the row knows that. Without it the US and UK rules decide, as before.
+ */
+export function nationalDigits(raw: string, country?: DialingCountry): string | null {
+  const spelledOut = /^\s*(?:\+|00)/.test(raw.trim());
   let digits = raw.replace(/\D/g, '');
   if (digits.startsWith('00')) digits = digits.slice(2);
+  // Austria spelled with its country code. Unambiguous, so no hint is needed.
+  if (spelledOut && digits.startsWith(AT_COUNTRY_CODE)) {
+    const at = austrianNational(digits);
+    if (at) return at;
+  }
   // UK written as "+44 (0)20 …".
   if (digits.startsWith('440') && digits.length === 13) return `0${digits.slice(3)}`;
   // UK with country code: 44 + 10 digits (the trunk 0 is dropped).
@@ -59,6 +89,12 @@ export function nationalDigits(raw: string): string | null {
   if (digits.startsWith('1') && digits.length === 11) return digits.slice(1);
   // NANP national.
   if (digits.length === 10) return digits;
+  // A national Austrian number, only when the row says the number is Austrian.
+  // Vienna landlines are short ("01 531 13" is 7 digits), which is why this
+  // branch runs after the US and UK rules rather than before them.
+  if (country === 'AT' && digits.startsWith('0') && digits.length >= 7 && digits.length <= 13) {
+    return DATE_IN_TEXT.test(raw) ? null : digits;
+  }
   return null;
 }
 
@@ -197,21 +233,23 @@ export function appendAddresses(cell: string, add: readonly string[]): string {
 /**
  * A run of digits with the separators phone numbers are written with:
  * "+1 (205) 555-1234", "205.555.1234", "020 4572 6501", "205-555-1234 ext 2"
- * (the extension digits are dropped by nationalDigits' length rule).
+ * (the extension digits are dropped by nationalDigits' length rule), and the
+ * short Austrian forms "01 531 13" / "0664 123 45 67".
  */
-const PHONE_IN_TEXT = /\+?\d[\d\s().-]{7,20}\d/g;
+const PHONE_IN_TEXT = /\+?\d[\d\s().-]{5,22}\d/g;
 
 /**
  * Every phone number in a cell, as national digits (US "2055551234", UK
- * "02045726501"), each once. Anything that isn't a whole 10- or 11-digit
+ * "02045726501", Austria "0153113"), each once. Anything that isn't a whole
  * number is left out, which is what keeps dates, ZIP codes and prices out of
- * the morePhoneNumbers column.
+ * the morePhoneNumbers column. `country` lets a national Austrian number be
+ * read as one; without it, only numbers with a country code can be Austrian.
  */
-export function extractPhones(cell: string | null | undefined): string[] {
+export function extractPhones(cell: string | null | undefined, country?: DialingCountry): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const match of String(cell ?? '').matchAll(PHONE_IN_TEXT)) {
-    const digits = nationalDigits(match[0]);
+    const digits = nationalDigits(match[0], country);
     if (!digits || seen.has(digits)) continue;
     seen.add(digits);
     out.push(digits);
@@ -222,24 +260,29 @@ export function extractPhones(cell: string | null | undefined): string[] {
 /**
  * The number in E.164, which is what the morePhoneNumbers column stores: it is
  * unambiguous, and both the dialer and any later campaign can dial it as-is.
- * `country` decides what a 10-digit number is: "GB" reads it as a UK number
- * (whose trunk 0 only exists nationally), anything else as NANP.
+ * `country` decides what the national digits are, and every plan here keeps its
+ * trunk 0 only nationally: "GB" reads 02045726501 as +442045726501, "AT" reads
+ * 0153113 as +43153113, anything else as NANP.
  */
-export function phoneE164(national: string, country: 'US' | 'GB' = 'US'): string {
+export function phoneE164(national: string, country: DialingCountry = 'US'): string {
   const digits = national.replace(/\D/g, '');
+  if (country === 'AT') return `+43${digits.replace(/^0/, '')}`;
   if (country === 'GB') return `+44${digits.replace(/^0/, '')}`;
   return `+1${digits}`;
 }
 
 /**
- * The country a row's own number says the school is in. A +44 (however it is
- * spaced) is British, and so is a number written the national way — a UK one
- * starts with its trunk 0 and is 11 digits, which no NANP number is.
+ * The country a row's own number says the business is in. A +43 (however it is
+ * spaced, or 0043) is Austrian, and so is a national mobile — 0 + 10 digits
+ * starting 05/06, which no UK or NANP number is. A +44, or a national number
+ * starting with the UK trunk 0 and 11 digits long, is British.
  */
-export function phoneCountry(cell: string | null | undefined): 'US' | 'GB' {
+export function phoneCountry(cell: string | null | undefined): DialingCountry {
   const raw = String(cell ?? '');
+  if (/^\s*(?:\+|00)\s*43/.test(raw)) return 'AT';
   if (/\+?\s*44[\s(.-]/.test(raw) || /^\+44/.test(raw.trim())) return 'GB';
   const national = extractPhones(raw)[0];
+  if (national && /^0[56]/.test(national) && national.length >= 7) return 'AT';
   if (national?.startsWith('0') && national.length === 11) return 'GB';
   return 'US';
 }
@@ -271,8 +314,7 @@ export function cleanPhoneE164(raw: string): string | null {
   const matched = extractPhones(raw);
   // One number per value: "+12055551234 and +12055559999" is a list, not a number.
   if (matched.length !== 1) return null;
-  const national = matched[0]!;
-  return national.startsWith('0') ? `+44${national.slice(1)}` : `+1${national}`;
+  return phoneE164(matched[0]!, phoneCountry(raw));
 }
 
 /**

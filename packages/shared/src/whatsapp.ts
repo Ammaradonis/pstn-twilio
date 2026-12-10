@@ -6,6 +6,7 @@
 // lives here so the dashboard, the API and the phone's runner agree on the
 // exact rule, and so a bad number is caught at the desk rather than in the chat.
 
+import type { DialingCountry } from './phone';
 import type { CallStatusTag } from './types/call-status-tags';
 
 /** Most WhatsApp DMs in a user's day, until the dashboard changes it. */
@@ -81,12 +82,14 @@ export function whatsappSequenceFor(
  * A number already in E.164 ("+15127190123") is the easy case. A cell typed by
  * hand may hold a national number instead, so the row's country fills in the
  * missing code: 10 digits are NANP ("+1"), 11 starting with the UK trunk 0 are
- * British ("+44"). Anything that cannot be made international is null, which
- * the dashboard shows as "no usable number" instead of sending into a void.
+ * British ("+44"), and Austria keeps its trunk 0 nationally too ("0664 123 45
+ * 67" → 436641234567, "01 531 13" → 43153113). Anything that cannot be made
+ * international is null, which the dashboard shows as "no usable number"
+ * instead of sending into a void.
  */
 export function whatsappDigits(
   raw: string | null | undefined,
-  country: 'US' | 'GB' = 'US',
+  country: DialingCountry = 'US',
 ): string | null {
   let digits = String(raw ?? '').replace(/\D/g, '');
   // A number written with its international prefix instead of "+": 0044…
@@ -98,18 +101,25 @@ export function whatsappDigits(
   if (!digits.startsWith('0')) {
     if (digits.length === 11 && digits.startsWith('1')) return digits; // NANP + 1
     if (digits.length === 12 && digits.startsWith('44')) return digits;
+    if (digits.length === 12 && digits.startsWith('43')) return digits;
     if (digits.length === 10) return country === 'GB' ? `44${digits}` : `1${digits}`;
     if (digits.length >= 8 && digits.length <= 15) return digits;
     return null;
   }
   // A national number: the trunk 0 is not part of the international form.
+  // An Austrian mobile is 0 + 10 digits starting 05/06, which no UK number is.
+  if (digits.length === 11 && /^0[56]/.test(digits)) return `43${digits.slice(1)}`;
   if (digits.length === 11) return `44${digits.slice(1)}`;
+  if (country === 'AT' && digits.length >= 7 && digits.length <= 12) return `43${digits.slice(1)}`;
   if (digits.length === 10) return country === 'GB' ? `44${digits}` : `1${digits}`;
   return null;
 }
 
 /** "https://wa.me/15127190123" — the link a row's cell holds and the phone opens. */
-export function waLink(raw: string | null | undefined, country: 'US' | 'GB' = 'US'): string | null {
+export function waLink(
+  raw: string | null | undefined,
+  country: DialingCountry = 'US',
+): string | null {
   const digits = whatsappDigits(raw, country);
   return digits ? `https://wa.me/${digits}` : null;
 }

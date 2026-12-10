@@ -40,6 +40,7 @@ import {
 import type { Prisma } from '@prisma/client';
 import {
   MORE_PHONE_NUMBERS_LIMIT,
+  type DialingCountry,
   type EmailFinderFindDto,
   type EmailFinderJobStatus,
   type EmailFinderStatusDto,
@@ -112,7 +113,7 @@ export interface FinderRowInput {
   /** Phone Hunter rows: the numbers the row already has, in E.164. */
   knownPhones?: string[];
   /** Phone Hunter rows: the country the row's own number belongs to. */
-  country?: 'US' | 'GB';
+  country?: DialingCountry;
 }
 
 export interface FinderResult {

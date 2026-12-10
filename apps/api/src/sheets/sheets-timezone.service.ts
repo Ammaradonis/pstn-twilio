@@ -2,7 +2,8 @@
  * Resolves the IANA time zone of a called school from the address in its row.
  *
  * Resolution order:
- *  1. UK numbers (+44): Europe/London.
+ *  1. The number's country, when it answers the question alone: +44 →
+ *     Europe/London, +43 → Europe/Vienna (Austria is one zone).
  *  2. ZIP code in the address: zip2tz (ZIP → zone), which gets the split
  *     states right — Florida panhandle, Indiana, Kentucky, Tennessee, El Paso,
  *     Navajo Nation, Malheur County OR, northern Idaho, western Kansas/Nebraska/
@@ -118,6 +119,9 @@ export function resolveTimeZone(
   learnedCities: Record<string, string> = {},
 ): ResolvedTimeZone {
   if (destinationE164.startsWith('+44')) return { timeZone: 'Europe/London', source: 'uk' };
+  // Austria is one zone, and its addresses carry a 4-digit postcode
+  // ("1060 Wien") that the US ZIP rules below cannot read.
+  if (destinationE164.startsWith('+43')) return { timeZone: 'Europe/Vienna', source: 'at' };
 
   const { city, stateCode, zip } = parseUsAddress(address ?? '');
   if (zip) {

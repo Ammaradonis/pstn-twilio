@@ -78,7 +78,7 @@ export interface PushCallResultDto {
   callEndedAt: string;
 }
 
-export type SheetsTimeZoneSource = 'uk' | 'zip' | 'city' | 'state' | 'guess';
+export type SheetsTimeZoneSource = 'uk' | 'at' | 'zip' | 'city' | 'state' | 'guess';
 
 // MANUAL: no email, so the follow-up waits for the user to send it through the school's contact form.
 export type SheetsEmailStatus =

@@ -10,6 +10,7 @@ import type { RedisService } from '../redis/redis.service';
 
 import { EmailFinderService, fingerprint, type FinderRowInput } from './email-finder.service';
 import { findColumns, type SheetsService } from './sheets.service';
+import { resolveTimeZone } from './sheets-timezone.service';
 import {
   appendPhones,
   cleanPhoneE164,
@@ -17,6 +18,7 @@ import {
   limitPhones,
   phoneCountry,
   phoneE164,
+  stripCountryCode,
 } from './sheets.util';
 
 // ── the numbers themselves ───────────────────────────────────────────────────
@@ -343,5 +345,58 @@ describe('Phone Hunter queue', () => {
       where: { id: 'job-phone' },
       data: { status: 'RUNNING', finishedAt: null },
     });
+  });
+});
+
+// ── Austria ──────────────────────────────────────────────────────────────────
+
+describe('Vienna numbers', () => {
+  it('reads an Austrian number with its country code', () => {
+    expect(extractPhones('+43 664 1234567')).toEqual(['06641234567']);
+    expect(extractPhones('+43 1 53113')).toEqual(['0153113']);
+    // The trunk 0 in brackets is not part of the number.
+    expect(extractPhones('+43 (0) 1 53113')).toEqual(['0153113']);
+    expect(stripCountryCode('+436641234567')).toBe('06641234567');
+  });
+
+  it('stores the same one form as everywhere else: E.164', () => {
+    expect(cleanPhoneE164('+43 664 1234567')).toBe('+436641234567');
+    expect(cleanPhoneE164('+43 1 53113')).toBe('+43153113');
+    expect(phoneE164('06641234567', 'AT')).toBe('+436641234567');
+    expect(phoneE164('0153113', 'AT')).toBe('+43153113');
+  });
+
+  it('knows an Austrian row from its number, national form included', () => {
+    expect(phoneCountry('+43 664 1234567')).toBe('AT');
+    expect(phoneCountry('0043 1 53113')).toBe('AT');
+    // An Austrian mobile is 0 + 10 digits starting 05/06; no UK number is.
+    expect(phoneCountry('0664 1234567')).toBe('AT');
+    expect(phoneCountry('020 4572 6501')).toBe('GB');
+    expect(phoneCountry('(512) 719-0123')).toBe('US');
+    // A NANP area code that begins with the same digits is not Austria.
+    expect(phoneCountry('434-555-1234')).toBe('US');
+    expect(extractPhones('+14345551234')).toEqual(['4345551234']);
+  });
+
+  it('reads a national Austrian number only for a row that says Austria', () => {
+    // Vienna landlines are short, so they are not guessed at without the hint.
+    expect(extractPhones('01 531 13')).toEqual([]);
+    expect(extractPhones('01 531 13', 'AT')).toEqual(['0153113']);
+    expect(extractPhones('0664 123 45 67', 'AT')).toEqual(['06641234567']);
+    // A German date is not a number, hint or no hint.
+    expect(extractPhones('01.03.2026', 'AT')).toEqual([]);
+  });
+
+  it('puts a Vienna call in Vienna time, not New York', () => {
+    for (const address of ['Breitenfurter Str. 213, 1230 Wien, Austria', '1060 Wien']) {
+      expect(resolveTimeZone(address, '+43153113')).toEqual({
+        timeZone: 'Europe/Vienna',
+        source: 'at',
+      });
+    }
+    // The US path is untouched.
+    expect(resolveTimeZone('123 Main St, Springfield, IL 62701', '+12175551234').timeZone).toBe(
+      'America/Chicago',
+    );
   });
 });
