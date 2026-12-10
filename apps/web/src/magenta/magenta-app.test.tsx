@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { writeMagentaLine } from './lib/magenta-line';
@@ -12,15 +12,23 @@ vi.mock('./pages/contacts', () => ({ MagentaContactsPage: () => <p>the contacts<
 vi.mock('./pages/history', () => ({ MagentaHistoryPage: () => <p>the history</p> }));
 vi.mock('./pages/settings', () => ({ MagentaSettingsPage: () => <p>the settings</p> }));
 
+function LocationProbe() {
+  const location = useLocation();
+  return <p data-testid="path">{location.pathname}</p>;
+}
+
 function renderAt(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
+      <LocationProbe />
       <Routes>
         <Route path="/magenta/*" element={<MagentaApp />} />
       </Routes>
     </MemoryRouter>,
   );
 }
+
+const path = () => screen.getByTestId('path').textContent;
 
 describe('the Magenta portal shell', () => {
   beforeEach(() => {
@@ -42,6 +50,34 @@ describe('the Magenta portal shell', () => {
     for (const label of ['Dial', 'Contacts', 'History', 'Settings']) {
       expect(screen.getByRole('link', { name: label })).toBeTruthy();
     }
+  });
+
+  // The header is outside <Routes>, so a relative target resolves against the
+  // current URL and the catch-all then appends "dial" forever. Reported as
+  // /magenta/dial/settings/dial/dial/… after one click on Settings.
+  it('links every tab absolutely, and moves between them without growing the path', () => {
+    renderAt('/magenta/dial');
+    const href = (name: string) => screen.getByRole('link', { name }).getAttribute('href');
+    expect(href('Dial')).toBe('/magenta/dial');
+    expect(href('Contacts')).toBe('/magenta/contacts');
+    expect(href('History')).toBe('/magenta/history');
+    expect(href('Settings')).toBe('/magenta/settings');
+    expect(href('Math House')).toBe('/magenta/math-house');
+
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
+    expect(path()).toBe('/magenta/settings');
+    expect(screen.getByText('the settings')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Dial' }));
+    expect(path()).toBe('/magenta/dial');
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
+    expect(path()).toBe('/magenta/settings');
+  });
+
+  it('lands on the dial pad from a deep or unknown path, without redrawing the path', () => {
+    renderAt('/magenta/dial/settings/dial/dial/dial');
+    expect(path()).toBe('/magenta/dial');
+    expect(screen.getByText('the dial pad')).toBeTruthy();
   });
 
   it('shows the line, or asks for it, in the header', () => {

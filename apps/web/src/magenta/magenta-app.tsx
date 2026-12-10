@@ -20,12 +20,16 @@ import { MagentaSettingsPage } from './pages/settings';
  * credential, a SIP registration or a second SIM.
  */
 
+// Absolute paths on purpose. The header sits outside <Routes>, so a relative
+// "settings" would resolve against the current URL ("/magenta/dial/settings"),
+// miss every route, and the catch-all below would then append "dial" on each
+// redirect — the runaway path /magenta/dial/settings/dial/dial/…
 const NAV = [
-  { to: 'dial', label: 'Dial' },
-  { to: 'contacts', label: 'Contacts' },
-  { to: 'history', label: 'History' },
-  { to: 'settings', label: 'Settings' },
-  { to: 'math-house', label: 'Math House' },
+  { to: '/magenta/dial', label: 'Dial' },
+  { to: '/magenta/contacts', label: 'Contacts' },
+  { to: '/magenta/history', label: 'History' },
+  { to: '/magenta/settings', label: 'Settings' },
+  { to: '/magenta/math-house', label: 'Math House' },
 ] as const;
 
 export function MagentaApp() {
@@ -72,7 +76,7 @@ export function MagentaApp() {
                   <span className="font-mono text-slate-700">{formatPhone(line.e164)}</span>
                 </>
               ) : (
-                <NavLink to="settings" className="underline">
+                <NavLink to="/magenta/settings" className="underline">
                   Set your Magenta number
                 </NavLink>
               )}
@@ -104,13 +108,14 @@ export function MagentaApp() {
 
       <main className="mx-auto max-w-3xl px-4 py-6">
         <Routes>
-          <Route index element={<Navigate to="dial" replace />} />
+          <Route index element={<Navigate to="/magenta/dial" replace />} />
           <Route path="dial" element={<MagentaDialPage />} />
           <Route path="contacts" element={<MagentaContactsPage />} />
           <Route path="history" element={<MagentaHistoryPage />} />
           <Route path="settings" element={<MagentaSettingsPage />} />
           <Route path="math-house" element={<MathHousePage softphone="magenta" />} />
-          <Route path="*" element={<Navigate to="dial" replace />} />
+          {/* Absolute, so an unknown path lands on the dial pad and stays there. */}
+          <Route path="*" element={<Navigate to="/magenta/dial" replace />} />
         </Routes>
       </main>
     </div>

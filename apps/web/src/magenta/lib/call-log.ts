@@ -42,6 +42,8 @@ const MAX_CALLS = 500;
 
 /** The status each post-call status stands for. The first one chosen wins. */
 const STATUS_OF_TAG: Record<CallStatusTag, CallStatus> = {
+  // The job-portal tag: somebody picked up, so the call is worth logging as done.
+  'Spoke with someone': 'COMPLETED',
   'Booked a demo': 'COMPLETED',
   'Not interested': 'COMPLETED',
   'Hung up on me': 'COMPLETED',
