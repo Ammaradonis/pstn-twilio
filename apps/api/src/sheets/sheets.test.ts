@@ -11,7 +11,7 @@ import { hasSequence, loadSequence } from './follow-up-sequences';
 import { encodeMessage } from './gmail.service';
 import { parseUsAddress, resolveTimeZone } from './sheets-timezone.service';
 import { SheetsConfig } from './sheets.config';
-import { accountMismatchError, buildCellValue } from './sheets.service';
+import { accountMismatchError, buildCellValue, tokenFailureMessage } from './sheets.service';
 import {
   a1,
   cellHasPhone,
@@ -391,6 +391,19 @@ describe('Sheets OAuth client', () => {
     expect(accountMismatchError('aalkheder94@gmail.com', 'ammar.webalchemist@gmail.com')).toBe(
       'That was ammar.webalchemist@gmail.com. Connect aalkheder94@gmail.com instead: this API uses the Google Cloud project that belongs to it.',
     );
+  });
+
+  // The trap that cost a reconnect: a refresh token presented to the client that
+  // did not issue it is unauthorized_client, which is not invalid_grant.
+  it('asks for a reconnect on both of the grant failures Google returns', () => {
+    const reconnect =
+      'Google access was revoked, expired, or belongs to a different OAuth client. Reconnect in Settings → Google Sheets & Gmail.';
+    expect(tokenFailureMessage('unauthorized_client', 'Unauthorized', 401)).toBe(reconnect);
+    expect(tokenFailureMessage('invalid_grant', 'Bad Request', 400)).toBe(reconnect);
+    expect(tokenFailureMessage('invalid_client', 'Unauthorized', 401)).toBe(
+      'Google token request failed: Unauthorized',
+    );
+    expect(tokenFailureMessage(undefined, undefined, 503)).toBe('Google token request failed: 503');
   });
 });
 

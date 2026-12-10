@@ -1165,9 +1165,7 @@ export class SheetsService {
     };
     if (!res.ok || !body.access_token) {
       throw new SheetsUnavailableError(
-        body.error === 'invalid_grant'
-          ? 'Google access was revoked, expired, or belongs to a different OAuth client. Reconnect in Settings → Google Sheets & Gmail.'
-          : `Google token request failed: ${body.error_description ?? body.error ?? res.status}`,
+        tokenFailureMessage(body.error, body.error_description, res.status),
       );
     }
     return body as { access_token: string };
@@ -1309,6 +1307,26 @@ export function buildCellValue(
   if (personal.length) parts.push(personal.join(' '));
   parts.push(`from: ${stripCountryCode(dto.callerE164)}`, `time: ${localTime}`);
   return parts.join(', ');
+}
+
+/**
+ * What to tell the user when Google refuses a token request.
+ *
+ * A refresh token handed to the client that did not issue it comes back as
+ * `unauthorized_client` ("Unauthorized"), not `invalid_grant`; a revoked or
+ * expired grant is `invalid_grant`. Both mean the same thing in the UI: the
+ * stored grant is no good to this client, so reconnect. Anything else is a real
+ * failure and keeps Google's own words.
+ */
+export function tokenFailureMessage(
+  error: string | undefined,
+  description: string | undefined,
+  status: number,
+): string {
+  if (error === 'invalid_grant' || error === 'unauthorized_client') {
+    return 'Google access was revoked, expired, or belongs to a different OAuth client. Reconnect in Settings → Google Sheets & Gmail.';
+  }
+  return `Google token request failed: ${description ?? error ?? status}`;
 }
 
 /**
