@@ -57,7 +57,7 @@ export function SwContactsPage() {
             value={form.name}
             maxLength={80}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <input
             aria-label="Number"
@@ -66,7 +66,7 @@ export function SwContactsPage() {
             value={form.number}
             maxLength={40}
             onChange={(e) => setForm({ ...form, number: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <input
             aria-label="Notes"
@@ -74,7 +74,7 @@ export function SwContactsPage() {
             value={form.notes}
             maxLength={500}
             onChange={(e) => setForm({ ...form, notes: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <div className="flex gap-2">
             <SwButton
@@ -108,7 +108,7 @@ export function SwContactsPage() {
         onChange={(e) => setQ(e.target.value.slice(0, 60))}
         placeholder="Search"
         aria-label="Search contacts"
-        className="w-full max-w-xs rounded-md border-slate-300 text-sm"
+        className="w-full max-w-xs rounded border-slate-300 text-sm"
       />
       {contacts.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
       {contacts.isError && (
@@ -116,7 +116,7 @@ export function SwContactsPage() {
       )}
       {contacts.data?.length === 0 && <SwEmpty>No contacts yet.</SwEmpty>}
       {contacts.data && contacts.data.length > 0 && (
-        <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white shadow-sm">
+        <ul className="divide-y divide-slate-100 rounded border border-slate-200 bg-white">
           {contacts.data.map((contact) => (
             <li key={contact.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
               <div className="min-w-0">
@@ -129,7 +129,7 @@ export function SwContactsPage() {
               <div className="ml-auto flex gap-2">
                 <Link
                   to={`/signalwire/dial?number=${encodeURIComponent(contact.e164)}`}
-                  className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700"
+                  className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700"
                 >
                   Dial
                 </Link>

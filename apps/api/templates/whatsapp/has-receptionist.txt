@@ -1,0 +1,38 @@
+STATUS: has a receptionist
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} on {{called_number}} at {{call_time}} and someone at the desk picked right up. I called from {{my_number}}.
+
+That is more than most schools manage, and I am not trying to replace anyone. Ammar here, I build phone agents for {{category}} owners. Mine covers the calls a person cannot.
+
+What hours is your desk actually covered?
+
+{{call_note}}
+==============================
+DM 2
+
+Your desk person is the best part of the school. Showing a parent around, helping with a gi size, checking kids in.
+
+That is also exactly when the phone rings, and nobody does both at once. Before {{opens_at}} there is no desk at all, and that is when a lot of parents call on their lunch break.
+
+==============================
+DM 3
+
+The demo on {{demo_number}} is for the calls your desk cannot get to.
+
+Call it and try to stump it like a parent would, then reply with what it got right or wrong.
+
+Ask how it handles {{programme}} while you are at it.
+
+One question. What does your desk do with a call that comes in while they are with someone?
+
+==============================
+DM 4
+
+Last one from me. If your desk covers every hour you care about, ignore all this.
+
+If not, the demo is {{demo_number}}.
+
+Final question. How many calls a week does the desk miss, honestly?

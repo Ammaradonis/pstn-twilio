@@ -358,4 +358,5 @@ export * from './meta-ads.dto';
 export * from './voice-app.dto';
 export * from './voicemail-drop.dto';
 export * from './sms-campaign.dto';
+export * from './whatsapp.dto';
 export * from './costs.dto';

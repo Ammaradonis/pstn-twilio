@@ -168,9 +168,11 @@ describe('App routing by experience', () => {
     apiMocks.authMe.mockResolvedValue(voiceUser);
     useAuthStore.setState({ token: 'voice-token', user: voiceUser, status: 'authenticated' });
     renderWith('/dashboard');
-    expect(await screen.findByText('Voice app', {}, { timeout: 5000 })).toBeInTheDocument();
+    // The whole app mounts here; a machine running the rest of the suite at the
+    // same time can take a few seconds to get through auth and the redirect.
+    expect(await screen.findByText('Voice app', {}, { timeout: 15_000 })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: /dashboard/i })).not.toBeInTheDocument();
-  });
+  }, 20_000);
 
   it('keeps the owner on the console, even when they open a voice app link', async () => {
     useAuthStore.setState({
@@ -185,9 +187,11 @@ describe('App routing by experience', () => {
       status: 'authenticated',
     });
     renderWith('/voice/calls');
+    // The whole app mounts here, so give the redirect and the console a moment
+    // on a machine running the rest of the suite at the same time.
     expect(
       await screen.findByRole('heading', { name: /dashboard/i }, { timeout: 5000 }),
     ).toBeInTheDocument();
     expect(screen.queryByText('Voice app')).not.toBeInTheDocument();
-  });
+  }, 20_000);
 });

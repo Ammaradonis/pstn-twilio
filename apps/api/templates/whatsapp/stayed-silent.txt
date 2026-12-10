@@ -1,0 +1,36 @@
+STATUS: stayed silent
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} on {{called_number}} at {{call_time}}. The call connected but there was just silence, so I said hello a couple of times and hung up. I called from {{my_number}} if you want to check.
+
+Could be a forwarding glitch or someone got pulled away. Either way a parent hears dead air and hangs up.
+
+Ammar here, I build phone agents for {{category}} owners. Is your line forwarded to a cell or another number?
+
+{{call_note}}
+==============================
+DM 2
+
+Following up in case you do not know it is happening.
+
+Dead air reads as bad signal or a wrong number, and people do not call back to check which it was. For a {{category}} with {{review_count}} reviews at {{rating}} stars, that is good traffic running into a quiet line.
+
+==============================
+DM 3
+
+If you want to hear the opposite, call my demo on {{demo_number}} and say nothing for a second, see what it does. Then tell me how it handled you.
+
+Ask it about {{programme}} and see if it goes quiet too.
+
+One question. Does anyone test your line from an outside phone every week?
+
+==============================
+DM 4
+
+Last one from me. Ring your own number from a friend's phone this week, it is the fastest way to hear what a parent hears.
+
+If it is clean, ignore me. Demo is {{demo_number}} if you want the comparison.
+
+Final question. What happens at {{school_name}} when a call connects and nobody answers?

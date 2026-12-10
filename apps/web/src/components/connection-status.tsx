@@ -1,7 +1,10 @@
 import { useApiHealth } from '../hooks/use-api-health';
 import { useSocketStatus } from '../hooks/use-socket-status';
 
-function Pill({ label, state }: { label: string; state: 'ok' | 'warn' | 'down' | 'idle' }) {
+export type PillState = 'ok' | 'warn' | 'down' | 'idle';
+
+/** A connection pill of the console header; `title` overrides the "label: state" tooltip. */
+export function Pill({ label, state, title }: { label: string; state: PillState; title?: string }) {
   const dot =
     state === 'ok'
       ? 'bg-emerald-500'
@@ -21,7 +24,7 @@ function Pill({ label, state }: { label: string; state: 'ok' | 'warn' | 'down' |
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${ring}`}
-      title={`${label}: ${state}`}
+      title={title ?? `${label}: ${state}`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${dot}`} aria-hidden="true" />
       {label}

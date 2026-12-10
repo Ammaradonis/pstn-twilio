@@ -12,6 +12,7 @@ import { RequestIdMiddleware } from './common/request-id.middleware';
 import { CostsModule } from './costs/costs.module';
 import { DiagnosticsModule } from './diagnostics/diagnostics.module';
 import { HealthModule } from './health/health.module';
+import { JobsModule } from './jobs/jobs.module';
 import { MessagesModule } from './messages/messages.module';
 import { NumbersModule } from './numbers/numbers.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -67,6 +68,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     VoipmsModule,
     TelnyxModule,
     CostsModule,
+    JobsModule,
   ],
 })
 export class AppModule implements NestModule {

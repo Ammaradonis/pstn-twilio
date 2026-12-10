@@ -8,6 +8,7 @@ import { AnswerPage } from './pages/answer';
 import { CallsPage } from './pages/calls';
 import { Dashboard } from './pages/dashboard';
 import { DialPage } from './pages/dial';
+import { JobsPage } from './pages/jobs';
 import { Login } from './pages/login';
 import { MessagesPage } from './pages/messages';
 import { NotFound } from './pages/not-found';
@@ -124,6 +125,7 @@ export function App() {
           <Route path="/voicemail-drop" element={<VoicemailDropPage />} />
           <Route path="/sms-campaign" element={<SmsCampaignPage />} />
           <Route path="/math-house" element={<MathHousePage softphone="twilio" />} />
+          <Route path="/jobs" element={<JobsPage />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/settings/twilio" element={<SettingsTwilio />} />
           <Route path="/settings/security" element={<SettingsSecurity />} />

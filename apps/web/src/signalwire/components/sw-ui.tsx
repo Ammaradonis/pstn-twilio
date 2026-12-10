@@ -1,7 +1,7 @@
 import type { SignalwireCheckState } from '@pstn-twilio/shared';
 import type { ReactNode } from 'react';
 
-/** Small presentational pieces shared by the SignalWire pages only. */
+/** Small presentational pieces of the SignalWire pages, in the Twilio console's styles. */
 
 export function SwCard({
   title,
@@ -13,10 +13,10 @@ export function SwCard({
   actions?: ReactNode;
 }) {
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+    <section className="rounded border border-slate-200 bg-white p-4">
       {(title || actions) && (
         <div className="mb-3 flex items-center gap-3">
-          {title && <h2 className="text-sm font-semibold text-slate-900">{title}</h2>}
+          {title && <h2 className="text-sm font-semibold text-slate-700">{title}</h2>}
           {actions && <div className="ml-auto flex gap-2">{actions}</div>}
         </div>
       )}
@@ -28,7 +28,7 @@ export function SwCard({
 export function SwPageHeader({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <header className="mb-4">
-      <h1 className="text-xl font-semibold text-slate-900">{title}</h1>
+      <h1 className="text-2xl font-semibold">{title}</h1>
       {children && <p className="mt-1 text-sm text-slate-600">{children}</p>}
     </header>
   );
@@ -36,7 +36,7 @@ export function SwPageHeader({ title, children }: { title: string; children?: Re
 
 export function SwError({ children }: { children: ReactNode }) {
   return (
-    <p role="alert" className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-800">
+    <p role="alert" className="rounded border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
       {children}
     </p>
   );
@@ -44,7 +44,7 @@ export function SwError({ children }: { children: ReactNode }) {
 
 export function SwEmpty({ children }: { children: ReactNode }) {
   return (
-    <p className="rounded-lg border border-dashed border-slate-300 px-4 py-8 text-center text-sm text-slate-500">
+    <p className="rounded border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">
       {children}
     </p>
   );
@@ -86,7 +86,7 @@ export function SwButton({
 }) {
   const tones = {
     default: 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50',
-    primary: 'bg-emerald-600 text-white hover:bg-emerald-700',
+    primary: 'bg-slate-900 text-white hover:bg-slate-700',
     danger: 'bg-rose-600 text-white hover:bg-rose-700',
   };
   return (
@@ -95,7 +95,7 @@ export function SwButton({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={`rounded-md px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${tones[tone]}`}
+      className={`rounded px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 ${tones[tone]}`}
     >
       {children}
     </button>

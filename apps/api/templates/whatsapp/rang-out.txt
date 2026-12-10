@@ -1,0 +1,40 @@
+STATUS: rang out
+
+==============================
+DM 1
+
+{{greeting}} I rang {{school_name}} on {{called_number}} at {{call_time}} and it just rang out. Not a complaint, I figure you were on the mat.
+
+But a parent calling that number hears the same thing and dials the next school on google.
+
+Ammar here, I build a phone agent for {{category}} owners. Quick one, who is supposed to grab the phone while class is running?
+
+{{call_note}}
+==============================
+DM 2
+
+Still thinking about that one.
+
+Picture a mom after dinner, kids finally down. She googles {{category}} in {{city}} and calls the first three she sees. Whoever picks up gets the trial. She never tries the one that rang out twice.
+
+You never even find out she called. That is the whole leak.
+
+==============================
+DM 3
+
+Different angle.
+
+Your google listing has {{rating}} stars on {{review_count}} reviews. Nobody is skipping {{school_name}} because of your teaching. It is the phone nobody can get to during {{open_hours}} that costs you the family.
+
+If you want to hear the other side of it, call my demo on {{demo_number}} and pretend you are a parent asking about classes. Then tell me how that felt.
+
+Ask it about {{programme}} while you are on the line. That one usually separates the good ones from the rest.
+
+==============================
+DM 4
+
+Last one from me, promise.
+
+If someone always answers and that ring out was a one off, ignore me. The demo stays live on {{demo_number}} either way.
+
+One honest question before I go. What happens at {{school_name}} when the phone rings in the middle of a class?

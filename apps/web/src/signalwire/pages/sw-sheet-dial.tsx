@@ -2,18 +2,19 @@ import { checkSignalwireDestination } from '@pstn-twilio/shared';
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
-import { DialLineSelect } from '../../components/dial-line-select';
 import { DialWorkspace, type DialPhone, type DialProvider } from '../../components/dial-workspace';
+import { MicrophonePicker } from '../../components/microphone-picker';
 import { historyFromCalls, toDialStatus } from '../../lib/dial-history';
 import {
   browserSupportsWebRtc,
   isLiveConnection,
   toDialConnectionState,
   useMicPermission,
-  usePersistedLine,
 } from '../../lib/sip-dial-phone';
+import { useSwMicrophone } from '../hooks/use-sw-microphone';
 import { isSwCallLive, swPhone, useSwPhone, type SwCallState } from '../hooks/use-sw-phone';
 import { swApi } from '../lib/sw-api';
+import { useSwLine } from '../lib/sw-line';
 
 function progressOf(state: SwCallState) {
   switch (state) {
@@ -35,7 +36,9 @@ function progressOf(state: SwCallState) {
 
 /**
  * The SignalWire Dial page: the shared Dial workspace (the Twilio page's layout, sheet
- * dialer, sheet target and enrichment tools) over the SignalWire call server.
+ * dialer, sheet target and enrichment tools) over the SignalWire call server. As on
+ * the Twilio page, the number is the one picked in the header ("Active number"), and
+ * the Microphone card sits under the phone status.
  */
 export function SwSheetDialPage() {
   const [params] = useSearchParams();
@@ -46,15 +49,8 @@ export function SwSheetDialPage() {
   const bootstrap = useSwPhone((state) => state.bootstrap);
   const call = useSwPhone((state) => state.call);
 
-  const callerIds = useMemo(
-    () => (bootstrap?.callerIds ?? []).filter((c) => c.active && c.gatewayConfigured),
-    [bootstrap],
-  );
-  const [lineId, setLineId] = usePersistedLine('pstn-signalwire.line');
-  const line =
-    callerIds.find((c) => c.id === lineId) ??
-    callerIds.find((c) => c.id === bootstrap?.settings.defaultCallerIdId) ??
-    callerIds[0];
+  const { callerIds, line } = useSwLine();
+  const microphone = useSwMicrophone(mic.state, isSwCallLive(call.state));
 
   const history = useMemo(
     () =>
@@ -99,7 +95,9 @@ export function SwSheetDialPage() {
       swError ??
       (bootstrap && !canCallPstn
         ? 'Outbound PSTN calling is not available on this SignalWire account yet.'
-        : null),
+        : bootstrap && callerIds.length === 0
+          ? 'No SignalWire caller ID is assigned to you yet, so there is no number to call from.'
+          : null),
     callNotice: call.state === 'none' ? null : call.notice,
     toggleMute: () => swPhone.toggleMute(),
     hangup: () => swPhone.hangup(),
@@ -116,20 +114,14 @@ export function SwSheetDialPage() {
     storagePrefix: 'pstn-signalwire',
     heading: 'Dial · SignalWire',
     description:
-      'Place a PSTN call from your selected SignalWire caller ID. US and Canada numbers only; the caller ID cannot be spoofed.',
+      'Place a PSTN call from your selected SignalWire number. Caller ID is locked to this number and cannot be spoofed. US and Canada numbers only.',
     checkDestination: (destination) => {
       const verdict = checkSignalwireDestination(destination);
       return verdict.allowed ? null : verdict.message;
     },
     history,
-    lineSelector: (
-      <DialLineSelect
-        lines={callerIds.map((c) => ({ id: c.id, e164: c.e164, label: c.label }))}
-        value={line?.id}
-        onChange={setLineId}
-        disabled={connectionState !== 'idle' && connectionState !== 'closed'}
-        emptyText="No SignalWire caller ID is assigned to you yet."
-      />
+    deviceExtras: (
+      <MicrophonePicker voice={microphone} note="The choice applies from the next call." />
     ),
     onReconnect: () => void swPhone.reconnect(),
   };

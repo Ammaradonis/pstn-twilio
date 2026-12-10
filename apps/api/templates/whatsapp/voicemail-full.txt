@@ -1,0 +1,38 @@
+STATUS: voicemail box is full
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} on {{called_number}} at {{call_time}}. It rang, then I got the mailbox is full message. I called from {{my_number}}.
+
+A full mailbox means a stack of people already waiting on a callback, and the next parent cannot even leave a name.
+
+Ammar here, I build phone agents for {{category}} owners. When did someone last clear that voicemail?
+
+{{call_note}}
+==============================
+DM 2
+
+Genuine question. How many of the messages in there are parents asking about trials?
+
+Each one liked your {{rating}} stars and {{review_count}} reviews enough to pick up the phone, and they are all still waiting. A fair few will have come in {{closed_times}}, too.
+
+==============================
+DM 3
+
+The demo on {{demo_number}} means nobody ends up in that pile.
+
+Call it and ask what a parent would, then reply with how it felt.
+
+Ask about {{programme}}, that is usually the first thing a parent asks.
+
+One question. What happens to a parent who calls when the mailbox is full?
+
+==============================
+DM 4
+
+Last one from me. If the mailbox gets cleared daily and every message gets a callback, ignore me.
+
+If not, the demo is {{demo_number}}.
+
+Final question. How many trials came out of the calls in that mailbox last month?

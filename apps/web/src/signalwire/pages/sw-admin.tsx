@@ -177,28 +177,28 @@ export function SwAdminPage() {
             aria-label="Caller ID number"
             value={callerForm.e164}
             onChange={(e) => setCallerForm({ ...callerForm, e164: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <input
             placeholder="Label"
             aria-label="Label"
             value={callerForm.label}
             onChange={(e) => setCallerForm({ ...callerForm, label: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <input
             placeholder="Gateway (sw_…)"
             aria-label="Gateway name"
             value={callerForm.gatewayName}
             onChange={(e) => setCallerForm({ ...callerForm, gatewayName: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <input
             placeholder="User id (default: you)"
             aria-label="Assign to user id"
             value={callerForm.userId}
             onChange={(e) => setCallerForm({ ...callerForm, userId: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <SwButton
             type="submit"
@@ -234,14 +234,14 @@ export function SwAdminPage() {
             aria-label="Number to suppress"
             value={suppressForm.number}
             onChange={(e) => setSuppressForm({ ...suppressForm, number: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <input
             placeholder="Reason"
             aria-label="Reason"
             value={suppressForm.reason}
             onChange={(e) => setSuppressForm({ ...suppressForm, reason: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <SwButton type="submit" disabled={!suppressForm.number || suppressForm.reason.length < 2}>
             Add
@@ -301,14 +301,14 @@ export function SwAdminPage() {
             aria-label="User id to grant"
             value={accessForm.userId}
             onChange={(e) => setAccessForm({ ...accessForm, userId: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <input
             placeholder="Note"
             aria-label="Note"
             value={accessForm.note}
             onChange={(e) => setAccessForm({ ...accessForm, note: e.target.value })}
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <SwButton type="submit" disabled={!accessForm.userId.trim()}>
             Grant

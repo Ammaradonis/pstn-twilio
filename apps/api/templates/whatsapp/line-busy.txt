@@ -1,0 +1,38 @@
+STATUS: line was busy
+
+==============================
+DM 1
+
+{{greeting}} Tried {{school_name}} on {{called_number}} at {{call_time}} and got a busy signal. Called from {{my_number}} if you want to look it up.
+
+Means someone was already on the line, so the next parent got nothing. A busy tone is usually a hang up, not a callback.
+
+Ammar here, I build phone agents for {{category}} owners. How many lines does the school actually have?
+
+{{call_note}}
+==============================
+DM 2
+
+Think back to school season.
+
+One parent on the phone asking ten questions. Two more call in, both get busy, neither leaves a message because there was nothing to leave one on. The busiest weeks are exactly when one line hurts the most.
+
+And {{closed_times}} there is no line at all.
+
+==============================
+DM 3
+
+My demo on {{demo_number}} takes more than one call at a time. Have a friend call it while you are on it and see what happens.
+
+Ask it about {{programme}} with both of you on the line. That is the fun part.
+
+Then reply with how that went. Quick one, which month brings {{school_name}} the most calls?
+
+==============================
+DM 4
+
+Last message from me.
+
+If one line and a busy signal have never cost you a family, ignore all this. If it has, the demo is {{demo_number}}.
+
+One question to leave you with. What happens to the caller who gets a busy signal today?

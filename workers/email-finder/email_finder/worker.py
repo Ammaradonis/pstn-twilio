@@ -46,9 +46,28 @@ from .google_free import GoogleFreeSearch
 from . import nlp
 from .search import BraveSearch
 from .validate import DomainChecker
+from .whatsapp_runner import build_runner as build_whatsapp_runner
 
 log = logging.getLogger("email_finder.worker")
 IDLE_POLL_SECONDS = 20
+
+
+def worker_role() -> str:
+    """What this process does, set by the Jobs runner (workers/jobs):
+
+    * ``all`` (default): everything, as before.
+    * ``phone``: the PC while the finder runs on the server. Only the Galaxy A20e's
+      own loops (FB groups run, WhatsApp sender, ambient session): no rows, no
+      contact forms, no browsers and no spaCy, so it costs the PC little memory.
+    * ``research``: the server. Rows and contact forms, never the phone.
+    """
+    role = (os.environ.get("EMAIL_FINDER_ROLE") or "all").strip().lower()
+    return role if role in ("all", "phone", "research") else "all"
+
+
+# Under the Jobs runner a code change ends the process with this code and the
+# runner starts the new one, so the runner keeps track of the worker it owns.
+RESTART_EXIT_CODE = 75
 # email_finder_rows.email is VarChar(2000): a longer list is cut to whole
 # addresses here, best first, so the API never has to (it notes a cut too).
 MAX_EMAIL_LIST_CHARS = 2000
@@ -339,9 +358,13 @@ async def run() -> bool:
     if not settings.google_cx:
         log.info("No Programmable Search Engine ID (GOOGLE_SEARCH_ENGINE_ID); "
                  "that free CSE path stays off.")
+    role = worker_role()
+    if role != "all":
+        log.info("Worker role: %s", role)
     # Fail at startup with a useful diagnosis rather than failing every row.
     try:
-        await asyncio.to_thread(nlp.nlp)
+        if role != "phone":
+            await asyncio.to_thread(nlp.nlp)
     except Exception:
         log.error("spaCy English model unavailable. Run setup-email-finder.ps1.")
         return False
@@ -377,7 +400,7 @@ async def run() -> bool:
         how = f" (signed in via {settings.google_cookies.name})" if settings.google_cookies else ""
         providers = f"free Google{how} first for {rows}, then {providers}"
     galaxy = None
-    adb = find_adb() if settings.galaxy else None
+    adb = find_adb() if settings.galaxy and role != "research" else None
     if adb:
         galaxy = Galaxy(cache, adb, settings.galaxy_serial, settings.galaxy_daily_limit,
                         ambient=settings.ambient)
@@ -529,7 +552,8 @@ async def run() -> bool:
             await _sleep(stop, 30)
 
     beat = asyncio.create_task(heartbeat_loop())
-    forms = asyncio.create_task(form_loop())
+    # Contact forms open a browser: not in the phone-only process.
+    forms = asyncio.create_task(form_loop() if role != "phone" else _sleep(stop, 10 ** 9))
     # Everything — heartbeats, claims, the Dial page's "worker online" dot — runs
     # on the event loop, so one blocking call silences all of it at once: the log
     # goes quiet, the app reports the worker offline, and the scheduled task that
@@ -565,6 +589,19 @@ async def run() -> bool:
         fb_task = asyncio.create_task(FbGroupsRunner(galaxy, fb_remote).loop(stop))
     elif galaxy is not None:
         log.info("Facebook groups loop not started: EMAIL_FINDER_WORKER_TOKEN is not set.")
+    # The WhatsApp sender: the dashboard starts a run, this loop sends it on the
+    # phone (wa.me links) and reports what the screen showed. It has its own
+    # heartbeat so the dashboard knows the phone is there even between claims.
+    wa_task = None
+    wa_beat = None
+    wa_runner = build_whatsapp_runner(galaxy) if galaxy is not None else None
+    if wa_runner is not None:
+        wa_task = asyncio.create_task(wa_runner.loop(stop))
+        wa_beat = asyncio.create_task(wa_runner.heartbeat_loop(stop))
+    else:
+        log.info("WhatsApp sender not started: %s",
+                 "EMAIL_FINDER_WORKER_TOKEN is not set." if galaxy is not None
+                 else "no Galaxy A20e connected (EMAIL_FINDER_GALAXY=1 and adb).")
 
     backoff = IDLE_POLL_SECONDS
     started_code, rejected_code = IMPORTED_CODE, set()
@@ -582,6 +619,14 @@ async def run() -> bool:
                 log.info("Worker code changed on disk; restarting to load it.")
                 restart = True
                 break
+            if role == "phone":
+                # The rows are researched on the server; this process only keeps
+                # the phone's loops (started above) running, and sends on any
+                # result an earlier full run left in the outbox.
+                with contextlib.suppress(Exception):
+                    await flush_outbox()
+                await _sleep(stop, IDLE_POLL_SECONDS)
+                continue
             try:
                 await flush_outbox()
                 batch = await api.claim(settings.concurrency)
@@ -614,12 +659,19 @@ async def run() -> bool:
         tick.cancel()
         if fb_task is not None:
             fb_task.cancel()
+        if wa_task is not None:
+            wa_task.cancel()
+        if wa_beat is not None:
+            wa_beat.cancel()
         if galaxy is not None:
             await galaxy.stop_ambient()
         await asyncio.gather(beat, forms, tick, *([fb_task] if fb_task else []),
-                             return_exceptions=True)
+                             *([wa_task] if wa_task else []),
+                             *([wa_beat] if wa_beat else []), return_exceptions=True)
         if fb_remote is not None:
             await fb_remote.close()
+        if wa_runner is not None:
+            await wa_runner.remote.close()
         await api.close()
         if google:
             await google.close()
@@ -669,6 +721,10 @@ def main() -> None:
     except Exception:
         log.exception("email finder worker crashed; the scheduled task restarts it")
         raise
+    if restart and os.environ.get("EMAIL_FINDER_SUPERVISED"):
+        # The Jobs runner starts the new process itself.
+        logging.shutdown()
+        os._exit(RESTART_EXIT_CODE)
     if restart:
         lockfile.close()  # releases the single-instance lock for the new process
         args = [sys.executable, "-m", "email_finder.worker"]

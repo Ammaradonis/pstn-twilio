@@ -1,0 +1,19 @@
+# The Python jobs (email finder, Meta ads) on the FreeSWITCH server, for the Jobs
+# dashboard. Built on the server by infra/jobs/deploy.cjs; the code itself is
+# mounted read-only at /work by runner.cjs, so a code update needs no rebuild.
+FROM python:3.14-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+COPY requirements-server.txt /tmp/requirements-server.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-server.txt \
+ && python -m playwright install --with-deps chromium \
+ && python -m spacy download en_core_web_sm \
+ && rm -rf /var/lib/apt/lists/* /root/.cache
+
+# The workers import their packages from the mounted code.
+ENV PYTHONPATH=/work/workers/email-finder:/work/workers/meta-ads
+WORKDIR /work

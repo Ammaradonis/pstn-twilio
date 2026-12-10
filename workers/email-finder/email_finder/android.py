@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import json
 import logging
 import os
 import random
@@ -55,15 +56,27 @@ from .ambient import (AmbientSettings, Gesture, ReelSession, ambient_settings, h
                       in_quiet_hours)
 from .cache import Cache
 from .config import CACHE_DIR
+from .phone_links import digits_for
 
 log = logging.getLogger(__name__)
 
 DEVICE_NAME = "Galaxy A20e"
 INSTAGRAM = "com.instagram.android"
 FACEBOOK = "com.facebook.katana"
+# WhatsApp and WhatsApp Business render the same screens; either may be installed.
+WHATSAPP = "com.whatsapp"
+WHATSAPP_BUSINESS = "com.whatsapp.w4b"
+WHATSAPP_PACKAGES = (WHATSAPP, WHATSAPP_BUSINESS)
 EMAIL_APPS = ("com.google.android.gm", "com.samsung.android.email.provider")
 SETTLE_S = 3.0  # how long a loaded profile gets to show its Contact button
 LOAD_S = 10  # how long the app gets to put the profile on screen at all
+# WhatsApp needs a moment longer than a profile: the browser has to hand the
+# link over before the chat exists.
+WA_LOAD_TRIES = 12
+# The API paces a run; this is only the floor that keeps two taps from looking
+# like a script when the worker retries something by hand.
+WA_GAP = (20.0, 45.0)
+WA_SCREENS = CACHE_DIR / "whatsapp-screens"
 LOCK_STALE_S = 600  # a lock older than this was left by a process that died
 QUEUE_STALE_S = 120  # a queue note older than this is from a process that gave up or died
 # Instagram's answer for a handle it can't show. Golden rule: open it twice
@@ -197,6 +210,180 @@ def reel_on_screen(nodes: list[Node]) -> bool:
         n.label in REEL_ANCHORS and n.clickable and n.center[0] >= width * 0.8
         for n in instagram
     )
+
+
+# ── WhatsApp screen readers ───────────────────────────────────────────────────
+#
+# WhatsApp is read the same way Instagram is: by resource id first, then by the
+# label a person would read. Nothing here taps anything; the Galaxy methods do
+# that, and only on a button this module has identified.
+
+WA_COMPOSER_RIDS = ("com.whatsapp:id/entry", "com.whatsapp:id/message_text",
+                    "com.whatsapp:id/input")
+WA_SEND_RIDS = ("com.whatsapp:id/send", "com.whatsapp:id/send_button")
+WA_SEND_LABELS = ("Send", "Senden", "Enviar", "Envoyer", "Invia", "Verzenden")
+WA_TITLE_RIDS = ("com.whatsapp:id/conversation_contact_name", "com.whatsapp:id/contact_name",
+                 "com.whatsapp:id/title", "com.whatsapp:id/conversation_title")
+WA_MESSAGE_RIDS = ("com.whatsapp:id/message_text",)
+# The composer's placeholder, which is not a typed message.
+WA_HINT = re.compile(r"^(?:type a message|nachricht schreiben|message|mensaje|message\.\.\.|"
+                     r"type a message\.\.\.)\s*$", re.I)
+# Buttons that move a wa.me link from the browser into the app.
+WA_CONTINUE = ("Continue to chat", "Continue", "Continue to Chat", "Weiter", "Continuar",
+               "Continuer", "Continuar al chat")
+# Android's chooser: the app is picked by name, then one of these.
+WA_OPEN_APP = ("Just once", "Nur einmal", "Solo una vez", "Une seule fois", "Einmal",
+               "Always", "Immer", "Siempre", "Toujours")
+# WhatsApp's own words for a number it will not talk to.
+WA_INVALID_TEXT = re.compile(
+    r"phone number shared via url is invalid|invalid phone number|phone number is not valid|"
+    r"this phone number is invalid|check the phone number and try again", re.I)
+WA_INVITE_TEXT = re.compile(r"invite to whatsapp|isn.t on whatsapp|is not on whatsapp", re.I)
+WA_NOT_INSTALLED = re.compile(r"no app (?:was )?found|whatsapp.*not installed", re.I)
+# "Try again later", a ban notice or a rate limit: stop, do not retry through it.
+WA_PUSHBACK = re.compile(
+    r"try again later|too many (?:messages|attempts)|you.re (?:temporarily )?blocked|"
+    r"temporarily banned|account is being reviewed|unusual activity", re.I)
+
+
+@dataclass
+class WaLookup:
+    """What the phone saw for one WhatsApp DM."""
+    sent: bool = False
+    unverified: bool = False
+    replied: bool = False
+    invalid: bool = False
+    not_on_whatsapp: bool = False
+    blocked: str | None = None  # why the phone could not do it
+    via: str = ""  # "wa.me link" or "send scheme"
+    note: str = ""
+
+
+def wa_digits(link: str) -> str:
+    """The international digits of a wa.me link ("" when it is not one)."""
+    return digits_for(link)
+
+
+def wa_nodes(nodes: list[Node]) -> list[Node]:
+    return [n for n in nodes if n.package in WHATSAPP_PACKAGES]
+
+
+def wa_composer(nodes: list[Node]) -> Node | None:
+    """The message box, which only exists inside a chat."""
+    for node in wa_nodes(nodes):
+        if node.rid in WA_COMPOSER_RIDS and node.bounds[2] > node.bounds[0]:
+            return node
+    for node in wa_nodes(nodes):
+        if node.cls == "android.widget.EditText" and node.bounds[2] > node.bounds[0]:
+            return node
+    return None
+
+
+def wa_send_button(nodes: list[Node]) -> Node | None:
+    """The Send button, only ever one that is clearly the composer's own."""
+    composer = wa_composer(nodes)
+    for node in wa_nodes(nodes):
+        if node.rid in WA_SEND_RIDS and node.clickable:
+            return node
+    for node in wa_nodes(nodes):
+        if node.label in WA_SEND_LABELS and node.clickable:
+            # Beside the composer, not floating anywhere else on the screen.
+            if composer is None or abs(node.center[1] - composer.center[1]) < 220:
+                return node
+    return None
+
+
+def wa_chat_is(nodes: list[Node], number: str) -> bool:
+    """Whether the chat on screen is the one the link named.
+
+    A number WhatsApp does not have as a contact titles the chat with the number
+    itself ("+1 512-719-0123"), which is the check here. A number the phone has
+    saved under a contact name cannot be checked that way; the link opened it,
+    so it is accepted, and the caller notes that the title was a name.
+    """
+    titles = [n.label for n in wa_nodes(nodes) if n.rid in WA_TITLE_RIDS and n.label]
+    digits = [re.sub(r"\D", "", t) for t in titles]
+    ndigits = re.sub(r"\D", "", number)
+    if any(d and (ndigits.endswith(d) or d.endswith(ndigits[-9:])) for d in digits):
+        return True
+    # WhatsApp names a non-contact chat after the number; when the title is a
+    # name instead there is nothing to compare, and the link is the evidence.
+    return bool(titles) and not any(d for d in digits if len(d) > 6)
+
+
+def wa_invalid(nodes: list[Node]) -> bool:
+    return any(WA_INVALID_TEXT.search(n.label) for n in nodes if n.label)
+
+
+def wa_invite(nodes: list[Node]) -> bool:
+    return any(WA_INVITE_TEXT.search(n.label) for n in nodes if n.label)
+
+
+def wa_pushback(nodes: list[Node]) -> str:
+    for node in nodes:
+        if node.label and WA_PUSHBACK.search(node.label):
+            return node.label[:200]
+    return ""
+
+
+def wa_not_installed(nodes: list[Node]) -> bool:
+    return any(WA_NOT_INSTALLED.search(n.label) for n in nodes if n.label)
+
+
+def wa_incoming(nodes: list[Node]) -> bool:
+    """Whether the thread already holds a message from them.
+
+    WhatsApp puts their bubbles on the left and ours on the right, so a message
+    whose centre is in the left half of the screen is an incoming one. Only used
+    before a later step: a reply means the sequence stops here.
+    """
+    messages = [n for n in wa_nodes(nodes) if n.rid in WA_MESSAGE_RIDS and n.bounds[2] > n.bounds[0]]
+    if not messages:
+        return False
+    width = max((n.bounds[2] for n in wa_nodes(nodes)), default=0)
+    if width <= 0:
+        return False
+    return any(n.center[0] < width * 0.45 for n in messages)
+
+
+def wa_same_text(have: str, want: str) -> bool:
+    """The box holds exactly the message (whitespace and emoji left alone)."""
+    def fold(text: str) -> str:
+        return re.sub(r"\s+", " ", (text or "").replace("\u200b", "")).strip()
+    return fold(have) == fold(want)
+
+
+def wa_chooser_target(nodes: list[Node]) -> Node | None:
+    """The one node worth tapping between a wa.me link and the chat.
+
+    In order: WhatsApp itself in Android's "open with" chooser (matched by the
+    app's name, never a generic "Open"), then a "Just once" style choice, then
+    the wa.me page's own "Continue to chat". Nothing else is ever tapped.
+    """
+    candidates = [n for n in nodes if n.center != (0, 0) and n.label]
+    for node in candidates:
+        if WHATSAPP.lower() in node.label.lower() or "whatsapp business" in node.label.lower():
+            return node
+    for want in WA_OPEN_APP:
+        for node in candidates:
+            if node.label.lower() == want.lower():
+                return node
+    for want in WA_CONTINUE:
+        for node in candidates:
+            if node.label.lower() == want.lower():
+                return node
+    return None
+
+
+def wa_message_shown(nodes: list[Node], text: str) -> bool:
+    """The message is in the thread and the box is empty again."""
+    box = wa_composer(nodes)
+    if box is not None and wa_same_text(box.label, text):
+        return False  # still in the box: Send did not take it
+    for node in wa_nodes(nodes):
+        if node.rid in WA_MESSAGE_RIDS and wa_same_text(node.label, text):
+            return True
+    return False
 
 
 def reel_is_liked(nodes: list[Node]) -> bool:
@@ -540,14 +727,16 @@ class Galaxy:
         """Why the app can't be used right now (a challenge/login screen), if so."""
         activity = await self._foreground()
         package, _, name = activity.partition("/")
-        if package.startswith(("com.instagram", "com.facebook")) and STOP_SCREEN.search(name):
-            self._pause(app, f"a {name.rsplit('.', 1)[-1]} screen")
-            if CHALLENGE_SCREEN.search(name) and self.ambient.stop_lookups_on_challenge:
-                # A challenge is about the account, so the phone stops entirely.
-                # A login screen is not: the app just needs signing in again, and
-                # the other app, and the phone, stay usable.
-                self._stop_everything(f"a {name.rsplit('.', 1)[-1]} screen")
-            return name
+        whatsapp = package in WHATSAPP_PACKAGES
+        if package.startswith(("com.instagram", "com.facebook")) or whatsapp:
+            # WhatsApp's registration/verification screens only appear when the
+            # account is signed out or being checked; a chat screen never matches.
+            if STOP_SCREEN.search(name):
+                self._pause(app, f"a {name.rsplit('.', 1)[-1]} screen")
+                if CHALLENGE_SCREEN.search(name) and self.ambient.stop_lookups_on_challenge:
+                    # A challenge is about the account, so the phone stops entirely.
+                    self._stop_everything(f"a {name.rsplit('.', 1)[-1]} screen")
+                return name
         return None
 
     # ── leaving the app ──────────────────────────────────────────────────────
@@ -752,6 +941,213 @@ class Galaxy:
                 break
         return result
 
+    # ── WhatsApp ─────────────────────────────────────────────────────────────
+    #
+    # Outreach by click-to-chat link: the worker gives this method a
+    # https://wa.me/<digits> link (never a "+") and the text, and it opens the
+    # chat, checks what WhatsApp says, types and sends, then verifies the
+    # message on screen. Everything it needs is read from the screen first; a
+    # screen it cannot read is reported, never guessed at. It never opens
+    # WhatsApp's own menus, never touches a group and never sends to a chat it
+    # could not open from the link.
+
+    async def whatsapp(self, link: str, text: str, *, dry_run: bool = False,
+                       check_reply: bool = True) -> WaLookup:
+        number = wa_digits(link)
+        if not number:
+            return WaLookup(blocked="not a wa.me link", invalid=True)
+        if not text.strip():
+            return WaLookup(blocked="no message text")
+        self._wanted += 1
+        try:
+            async with self._lock:
+                if not await self._hold_phone(wait_s=120, queue=True):
+                    return WaLookup(blocked="busy (another process is using the phone)")
+                try:
+                    why = await self._wa_turn()
+                    if why:
+                        return WaLookup(blocked=why)
+                    try:
+                        found = await self._whatsapp(link, number, text, dry_run=dry_run,
+                                                     check_reply=check_reply)
+                        log.info("%s WhatsApp +%s: %s", DEVICE_NAME, number,
+                                 found.blocked or ("dry run" if dry_run else
+                                                   "replied" if found.replied else
+                                                   "sent" if found.sent else
+                                                   "invalid" if found.invalid else "unverified"))
+                        return found
+                    except PhoneUnavailable as err:
+                        log.info("%s: %s", DEVICE_NAME, err)
+                        return WaLookup(blocked="the phone stopped answering")
+                    finally:
+                        await self._leave("home")
+                finally:
+                    self._release_phone()
+        finally:
+            self._wanted -= 1
+
+    async def _wa_turn(self) -> str | None:
+        """None when a WhatsApp send may run now, else why not.
+
+        It has its own daily counter and its own pause: a WhatsApp block must
+        never stop the email finder's lookups (or the other way round), and the
+        API owns the real pacing — this is only the phone's own safety net.
+        """
+        if self.phone_paused_for():
+            return "the phone is paused after a security check"
+        if self.paused_for("whatsapp"):
+            return "paused"
+        if not await self.available():
+            return "unavailable"
+        if not self.cache.reserve("whatsapp", self.daily_limit):
+            return "daily limit"
+        wait = self._last + random.uniform(*WA_GAP) - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last = time.monotonic()
+        return None
+
+    async def _whatsapp(self, link: str, number: str, text: str, dry_run: bool = False,
+                        check_reply: bool = True) -> WaLookup:
+        result = WaLookup()
+        nodes = await self._open_wa_chat(link, number, result)
+        if result.blocked or result.invalid or result.not_on_whatsapp:
+            return result
+        stop = await self._stopped("whatsapp")
+        if stop:
+            result.blocked = stop
+            return result
+        box = wa_composer(nodes)
+        if box is None:
+            if wa_invalid(nodes):
+                result.invalid = True
+                return result
+            self.save_screen("wa-no-chat", nodes)
+            result.blocked = "the chat did not open (no message box)"
+            return result
+        # A chat that already holds their answer means the sequence must stop:
+        # sending step 2 into a conversation they started reads as a machine.
+        # Checked from step 2 on; the first DM may open a chat with old history.
+        if check_reply and wa_incoming(nodes):
+            result.replied = True
+            return result
+        if dry_run:
+            result.note = "dry run: chat open, nothing typed"
+            return result
+        # wa.me prefills the composer; anything else in there is ours to fix.
+        current = await self._wa_box_text(box)
+        if not wa_same_text(current, text):
+            await self._tap(box)
+            await asyncio.sleep(0.6)
+            await self._we_type(box, text)
+        nodes = await self._screen()
+        box = wa_composer(nodes)
+        if box is None:
+            self.save_screen("wa-box-gone", nodes)
+            result.blocked = "the message box closed before sending"
+            return result
+        current = await self._wa_box_text(box)
+        if not wa_same_text(current, text):
+            self.save_screen("wa-typed", nodes)
+            result.blocked = "the message box does not hold exactly the message"
+            await self._we_type(box, "")
+            return result
+        button = wa_send_button(nodes)
+        if button is None:
+            self.save_screen("wa-no-send", nodes)
+            result.blocked = "no Send button next to the message box"
+            await self._we_type(box, "")
+            return result
+        await self._tap(button)
+        await asyncio.sleep(2.5)
+        nodes = await self._screen()
+        why = wa_pushback(nodes)
+        if why:
+            self.save_screen("wa-pushback", nodes)
+            self._pause("whatsapp", f"a notice: {why[:60]}")
+            result.blocked = f"WhatsApp said: {why}"
+            return result
+        if wa_message_shown(nodes, text):
+            result.sent = True
+            return result
+        self.save_screen("wa-after-send", nodes)
+        result.unverified = True
+        result.note = "Send was tapped; the message was not seen afterwards"
+        return result
+
+    async def _open_wa_chat(self, link: str, number: str, result: "WaLookup") -> list[Node]:
+        """Open the link's chat, handling the browser interstitial and the app chooser.
+
+        Primary path is the link itself (that is the whole mechanism); when the
+        browser path cannot reach the chat, the same chat is opened with
+        WhatsApp's own send scheme, and `via` records which one worked.
+
+        Neither path taps anything generic: WhatsApp is picked by its own name in
+        Android's chooser, and the only other buttons tapped are the ones a
+        wa.me page and that chooser put there ("Continue to chat", "Just once").
+        """
+        for attempt in range(2):
+            url = link if attempt == 0 else f"whatsapp://send?phone={number}"
+            out = await self._shell(f"am start -a android.intent.action.VIEW -d '{url}'")
+            if WA_NOT_INSTALLED.search(out or "") or (attempt == 0 and
+                                                      re.search(r"Error: Activity not started|"
+                                                                r"No Activity found", out or "")):
+                result.blocked = "WhatsApp is not installed on the phone, or cannot open links"
+                return []
+            await asyncio.sleep(2.0)
+            for _ in range(WA_LOAD_TRIES):
+                nodes = await self._screen()
+                stop = await self._stopped("whatsapp")
+                if stop:
+                    result.blocked = stop
+                    return nodes
+                if wa_not_installed(nodes):
+                    result.blocked = "WhatsApp is not installed on the phone"
+                    return nodes
+                if wa_invalid(nodes):
+                    result.invalid = True
+                    return nodes
+                if wa_invite(nodes):
+                    result.not_on_whatsapp = True
+                    return nodes
+                if wa_composer(nodes) is not None:
+                    result.via = "wa.me link" if attempt == 0 else "send scheme"
+                    # We must be in the chat the link named, not the last one
+                    # still on screen from an earlier send.
+                    if wa_chat_is(nodes, number):
+                        return nodes
+                    self.save_screen("wa-other-chat", nodes)
+                    break
+                nudge = wa_chooser_target(nodes)
+                if nudge is not None:
+                    await self._tap(nudge)
+                await asyncio.sleep(1.5)
+            else:
+                self.save_screen("wa-no-open", nodes)
+        result.blocked = "WhatsApp did not open the chat for that link"
+        return []
+
+    async def _we_type(self, box: Node, text: str) -> None:
+        """Type into WhatsApp's box through UiAutomator, exactly like the IG sender."""
+        ui = self._ui
+        if ui is None:
+            raise PhoneUnavailable("no UiAutomator connection to type with")
+        selector = {"resourceId": box.rid} if box.rid else {"className": "android.widget.EditText",
+                                                           "packageName": WHATSAPP}
+        await asyncio.to_thread(lambda: ui(**selector).set_text(text))
+
+    async def _wa_box_text(self, box: Node) -> str:
+        ui = self._ui
+        if ui is None:
+            return box.label
+        selector = {"resourceId": box.rid} if box.rid else {"className": "android.widget.EditText",
+                                                           "packageName": WHATSAPP}
+        try:
+            value = await asyncio.to_thread(lambda: ui(**selector).get_text())
+        except Exception:  # noqa: BLE001 - the dump's own text is the fallback
+            return box.label
+        return "" if WA_HINT.match((value or "").strip()) else (value or "")
+
     # ── the ambient Reels session ────────────────────────────────────────────
     #
     # Between lookups the phone watches Reels, so the account looks like what it
@@ -763,6 +1159,21 @@ class Galaxy:
     CAPS = {"like": ("ambient-like", "likes_per_hour", "likes_per_day"),
             "interest": ("ambient-interest", "interests_per_hour", "interests_per_day"),
             "follow": ("ambient-follow", "follows_per_hour", "follows_per_day")}
+
+    def save_screen(self, step: str, nodes: list[Node]) -> None:
+        """Keep what the phone showed, for the WhatsApp screens the user reviews."""
+        try:
+            WA_SCREENS.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%dT%H%M%S")
+            rows = [{"label": n.label[:600], "rid": n.rid.split("/")[-1], "cls": n.cls.split(".")[-1],
+                     "click": n.clickable, "bounds": n.bounds}
+                    for n in nodes if n.package in (WHATSAPP, WHATSAPP_BUSINESS)]
+            (WA_SCREENS / f"{stamp}-{step}.json").write_text(
+                json.dumps(rows, indent=0, ensure_ascii=False), encoding="utf-8")
+            for old in sorted(WA_SCREENS.glob("*.json"))[:-80]:
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def _followed(self) -> set[str]:
         return set(self.cache.get(self.AMBIENT_NS, "followed") or [])

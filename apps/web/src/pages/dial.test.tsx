@@ -129,6 +129,58 @@ vi.mock('../lib/api-client', () => {
     }
   }
 
+  // The WhatsApp dashboard reads its tab's run on mount. Null settings and an
+  // empty run make it render its closed summary and nothing else.
+  const whatsappIdle = {
+    runId: null,
+    status: null,
+    tags: [],
+    settings: {
+      dailyLimit: 30,
+      hourlyLimit: 6,
+      gapSeconds: 90,
+      windowStart: 9,
+      windowEnd: 20,
+      timeZone: 'America/Chicago',
+      paused: false,
+    },
+    totals: {
+      threads: 0,
+      rows: 0,
+      queued: 0,
+      sent: 0,
+      replied: 0,
+      notOnWhatsApp: 0,
+      invalidNumber: 0,
+      held: 0,
+      failed: 0,
+      finished: 0,
+    },
+    today: {
+      sent: 0,
+      limit: 30,
+      remaining: 30,
+      lastHour: 0,
+      hourlyLimit: 6,
+      nextAt: null,
+      waitReason: null,
+    },
+    steps: [],
+    coverage: {
+      rows: 0,
+      rowsWithTag: 0,
+      numbers: 0,
+      primary: 0,
+      more: 0,
+      withoutNumber: 0,
+      withoutTag: 0,
+    },
+    recent: [],
+    workerOnline: true,
+    workerLastSeen: null,
+    startedAt: null,
+    updatedAt: null,
+  };
   return {
     ApiError: MockApiError,
     api: {
@@ -176,6 +228,16 @@ vi.mock('../lib/api-client', () => {
         start: vi.fn().mockResolvedValue({ ...finderStatus, jobId: null, status: null }),
         status: vi.fn().mockResolvedValue({ ...finderStatus, jobId: null, status: null }),
         setRunning: vi.fn(),
+      },
+      // The WhatsApp dashboard reads its tab's run on mount: none here.
+      whatsapp: {
+        settings: vi.fn().mockResolvedValue(null),
+        saveSettings: vi.fn(),
+        start: vi.fn(),
+        status: vi.fn().mockResolvedValue(whatsappIdle),
+        preview: vi.fn().mockResolvedValue(null),
+        setRunStatus: vi.fn(),
+        retryThread: vi.fn(),
       },
       // The Dial page's "FB groups" panel polls this on mount. Without it the
       // page throws inside the query and every dial test slows to a timeout.

@@ -72,7 +72,7 @@ export function SwDialPage() {
               value={number}
               onChange={(event) => setNumber(event.target.value.slice(0, 40))}
               placeholder="(312) 555-0123"
-              className="w-full rounded-md border-slate-300 text-lg tracking-wide"
+              className="w-full rounded border-slate-300 text-lg tracking-wide"
             />
             {check && (
               <p className={`text-xs ${check.allowed ? 'text-slate-600' : 'text-rose-700'}`}>
@@ -85,7 +85,7 @@ export function SwDialPage() {
                   key={key}
                   type="button"
                   onClick={() => setNumber((value) => `${value}${key}`.slice(0, 40))}
-                  className="rounded-md border border-slate-200 bg-white py-3 text-xl font-medium text-slate-800 hover:bg-slate-50"
+                  className="rounded border border-slate-200 bg-white py-3 text-xl font-medium text-slate-800 hover:bg-slate-50"
                 >
                   {key}
                 </button>
@@ -99,7 +99,7 @@ export function SwDialPage() {
               value={callerIdId}
               onChange={(event) => setCallerIdId(event.target.value)}
               disabled={callerIds.length === 0}
-              className="w-full rounded-md border-slate-300 text-sm"
+              className="w-full rounded border-slate-300 text-sm"
             >
               {callerIds.length === 0 && <option value="">No caller ID assigned</option>}
               {callerIds.map((callerId) => (

@@ -1,0 +1,38 @@
+STATUS: rang out but voicemail box hasnt been set up yet
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} on {{called_number}} at {{call_time}}. It rang out, then the carrier said the voicemail box has not been set up yet. I called from {{my_number}} so you can find it.
+
+Tiny thing, but that message sounds like a number nobody owns. A parent could think the school closed.
+
+Ammar here, I build phone agents for {{category}} owners. When did anyone last call your own line from a stranger's phone?
+
+{{call_note}}
+==============================
+DM 2
+
+Still stuck on that recording.
+
+You have {{rating}} stars and {{review_count}} reviews. Then a parent calls and hears a carrier say the mailbox does not exist. That is a white belt first impression for a black belt school.
+
+A greeting fixes the message. It does not fix nobody picking up.
+
+==============================
+DM 3
+
+If you want the contrast, call my demo on {{demo_number}} and ask it what a trial class looks like, like a parent would. Then tell me what you thought.
+
+It handles {{programme}} questions too, which is where most scripts give up.
+
+One thing I am curious about. Who actually checks messages at {{school_name}}, you or someone else?
+
+==============================
+DM 4
+
+Last one from me. Ring that number from a friend's phone this week, it is worth hearing with your own ears.
+
+If it is fixed, great, ignore me. Demo is {{demo_number}} if you want the other version.
+
+Be honest with me though. How many calls do you think go nowhere in a normal week?

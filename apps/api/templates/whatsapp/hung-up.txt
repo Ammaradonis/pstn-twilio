@@ -1,0 +1,40 @@
+STATUS: hung up on me
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} on {{called_number}} at {{call_time}} and someone picked up then hung up before I got a word out. I called from {{my_number}}.
+
+No hard feelings. Could have been mid class, or you figured I was spam.
+
+But a parent gets the same click, and most will not try twice.
+
+Ammar here, I build phone agents for {{category}} owners. Who grabs the phone when it rings during a class?
+
+{{call_note}}
+==============================
+DM 2
+
+Not writing to call anyone out.
+
+Whoever picked up was juggling three things at once. Kids on the mat, a parent at the counter, phone going off. That is the exact moment a new family calls, and busy people cut calls short. Parents take that personally and move on.
+
+==============================
+DM 3
+
+The demo on {{demo_number}} is calm every single time.
+
+Be a difficult caller on purpose and see how it handles you. Then reply and tell me.
+
+Ask it about {{programme}} if you want to be properly annoying.
+
+One thing I am curious about. What does the front of {{school_name}} look like at 5:30 on a weekday?
+
+==============================
+DM 4
+
+Last one from me.
+
+If the phone is covered and that click was a one off, ignore me. The demo stays on {{demo_number}} either way.
+
+One last question. Who at {{school_name}} owns the phone today?

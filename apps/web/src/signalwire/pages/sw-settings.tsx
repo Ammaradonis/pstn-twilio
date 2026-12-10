@@ -58,7 +58,7 @@ export function SwSettingsPage() {
               <select
                 value={settings.data.defaultCallerIdId ?? ''}
                 onChange={(e) => update.mutate({ defaultCallerIdId: e.target.value || null })}
-                className="rounded-md border-slate-300 text-sm"
+                className="rounded border-slate-300 text-sm"
                 disabled={callerIds.length === 0}
               >
                 <option value="">{callerIds.length ? 'Ask each time' : 'None assigned'}</option>
@@ -150,7 +150,7 @@ export function SwSettingsPage() {
             onChange={(e) => setBlockNumber(e.target.value.slice(0, 40))}
             placeholder="Number to block"
             aria-label="Number to block"
-            className="rounded-md border-slate-300 text-sm"
+            className="rounded border-slate-300 text-sm"
           />
           <SwButton type="submit" disabled={!blockNumber.trim() || block.isPending}>
             Block

@@ -37,6 +37,8 @@ import type {
   SheetDialListDto,
   SheetTabDto,
   SmsCampaignDto,
+  JobHost,
+  JobsDto,
   SmsCampaignTestResultDto,
   SmsCampaignUpdateInput,
   SmsMessageDto,
@@ -45,6 +47,10 @@ import type {
   VoicemailDropDto,
   VoicemailDropResultDto,
   VoiceTokenDto,
+  WhatsAppPreviewDto,
+  WhatsAppSettingsDto,
+  WhatsAppStartDto,
+  WhatsAppStatusDto,
 } from '@pstn-twilio/shared';
 
 import { env } from './env';
@@ -632,6 +638,33 @@ export const api = {
       }),
   },
 
+  /**
+   * WhatsApp outreach on the A20e: a run per tab, one thread per (row, number),
+   * each with its wa.me link and its tag's four-DM sequence. The limits are the
+   * user's own, and the phone only sends while the run is RUNNING and sendable.
+   */
+  whatsapp: {
+    settings: () => request<WhatsAppSettingsDto>('/whatsapp/settings'),
+    saveSettings: (body: Partial<WhatsAppSettingsDto>) =>
+      request<WhatsAppSettingsDto>('/whatsapp/settings', { method: 'PUT', body }),
+    start: (body: WhatsAppStartDto) =>
+      request<WhatsAppStatusDto>('/whatsapp/start', { method: 'POST', body }),
+    status: (spreadsheetId: string, sheetTitle: string) =>
+      request<WhatsAppStatusDto>('/whatsapp/status', { query: { spreadsheetId, sheetTitle } }),
+    preview: (spreadsheetId: string, sheetTitle: string, tag: string) =>
+      request<WhatsAppPreviewDto>('/whatsapp/preview', {
+        query: { spreadsheetId, sheetTitle, tag },
+      }),
+    setRunStatus: (runId: string, action: 'pause' | 'resume' | 'cancel') =>
+      request<WhatsAppStatusDto>(`/whatsapp/${encodeURIComponent(runId)}/${action}`, {
+        method: 'POST',
+      }),
+    retryThread: (threadId: string) =>
+      request<WhatsAppStatusDto>(`/whatsapp/threads/${encodeURIComponent(threadId)}/retry`, {
+        method: 'POST',
+      }),
+  },
+
   /** Addresses outreach email no longer goes to: they hard-bounced. */
   bounces: {
     list: () => request<EmailBouncesDto>('/sheets/bounces'),
@@ -711,6 +744,16 @@ export const api = {
       request<MetaAdFilterResultDto>('/meta-ads/filter', {
         method: 'POST',
         body: { spreadsheetId, sheetTitle, mode },
+      }),
+  },
+
+  /** Where the PC's background jobs run (Jobs dashboard, owner only). */
+  jobs: {
+    list: () => request<JobsDto>('/jobs'),
+    place: (job: string, runOn: JobHost) =>
+      request<JobsDto>(`/jobs/${encodeURIComponent(job)}/placement`, {
+        method: 'PUT',
+        body: { runOn },
       }),
   },
 };

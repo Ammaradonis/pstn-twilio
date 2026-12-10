@@ -60,14 +60,14 @@ export function SwCallsPage() {
         value={q}
         onChange={(event) => setQ(event.target.value.replace(/[^\d+]/g, '').slice(0, 15))}
         placeholder="Search by number"
-        className="w-full max-w-xs rounded-md border-slate-300 text-sm"
+        className="w-full max-w-xs rounded border-slate-300 text-sm"
         aria-label="Search calls by number"
       />
       {calls.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
       {calls.isError && <SwError>Could not load calls: {signalwireErrorText(calls.error)}</SwError>}
       {calls.isSuccess && items.length === 0 && <SwEmpty>No SignalWire calls yet.</SwEmpty>}
       {items.length > 0 && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="overflow-x-auto rounded border border-slate-200 bg-white">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
               <tr>

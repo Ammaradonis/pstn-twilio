@@ -5,6 +5,9 @@ export * from './events/index';
 export * from './phone';
 export * from './us-states';
 export * from './sms-campaign';
+// WhatsApp outreach over wa.me links: the link rule, the tag→sequence map and
+// the step plan, shared by the dashboard, the API and the A20e runner.
+export * from './whatsapp';
 // The independent FreeSWITCH + BulkVS platform. Additive: no symbol exported here
 // shadows or replaces a Twilio one, and nothing in `./dto` imports it.
 export * from './softphone/index';
@@ -19,3 +22,5 @@ export * from './signalwire/index';
 // /voipms/* and /telnyx/*. Additive: every symbol is `Pstn`-prefixed and no
 // Twilio, BulkVS or SignalWire module imports it.
 export * from './pstn/index';
+// Where each PC background job runs: the PC, or the FreeSWITCH server (Jobs dashboard).
+export * from './jobs';

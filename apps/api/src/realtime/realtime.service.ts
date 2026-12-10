@@ -8,6 +8,7 @@ import {
   WsSmsEvent,
   WsTwilioWebhookErrorEvent,
   WsVoiceAppCallAnsweredEvent,
+  WsWhatsAppProgressEvent,
   type VoiceAppSyncKind,
 } from '@pstn-twilio/shared';
 
@@ -70,6 +71,11 @@ export class RealtimeService {
 
   emailFinderFound(userId: string, payload: WsEmailFinderFoundEvent): void {
     this.gateway.emitToUser(userId, WS_EVENTS.EMAIL_FINDER_FOUND, payload);
+  }
+
+  /** One WhatsApp thread moved on the A20e: the dashboard updates in place. */
+  whatsAppProgress(userId: string, payload: WsWhatsAppProgressEvent): void {
+    this.gateway.emitToUser(userId, WS_EVENTS.WHATSAPP_PROGRESS, payload);
   }
 
   /** Tell the user's other devices to refetch what changed. */

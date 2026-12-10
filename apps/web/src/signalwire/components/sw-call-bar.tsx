@@ -43,7 +43,7 @@ export function SwCallBar() {
 
   return (
     <div
-      className={`rounded-xl border p-4 shadow-sm ${call.state === 'failed' ? 'border-rose-200 bg-rose-50' : 'border-slate-200 bg-white'}`}
+      className={`rounded border p-4 ${call.state === 'failed' ? 'border-rose-200 bg-rose-50' : 'border-slate-200 bg-white'}`}
       role="region"
       aria-label="Current SignalWire call"
     >
@@ -87,7 +87,7 @@ export function SwCallBar() {
               key={key}
               type="button"
               onClick={() => swPhone.sendDtmf(key)}
-              className="rounded-md border border-slate-200 py-2 text-lg font-medium text-slate-800 hover:bg-slate-50"
+              className="rounded border border-slate-200 py-2 text-lg font-medium text-slate-800 hover:bg-slate-50"
             >
               {key}
             </button>

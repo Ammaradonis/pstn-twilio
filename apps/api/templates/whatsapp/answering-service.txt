@@ -1,0 +1,38 @@
+STATUS: has an answering service
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} on {{called_number}} at {{call_time}} and got your answering service. I called from {{my_number}}.
+
+Good that a human picks up. The catch is they took a message, so a parent waits for a callback and keeps shopping while they wait.
+
+Ammar here, I build phone agents for {{category}} owners. How long after a message does someone from the school actually call back?
+
+{{call_note}}
+==============================
+DM 2
+
+Answering services are great for plumbers. They read a script and pass a message along.
+
+A parent asking if their six year old can start mid term, what the difference is between the little kids class and juniors, whether a gi is needed. That is where the script runs out.
+
+==============================
+DM 3
+
+My demo on {{demo_number}} answers those questions and books the trial on the first call.
+
+Call it and ask exactly what a parent would, then call your own line with the same questions. The gap will tell you everything.
+
+Try {{programme}} on both if you want the real difference.
+
+Reply with what you noticed.
+
+==============================
+DM 4
+
+Last one from me. If your service is booking trials and not just taking messages, you do not need me.
+
+If it is messages, {{demo_number}} is what the other version sounds like.
+
+Final question. How many of those messages turn into booked trials?

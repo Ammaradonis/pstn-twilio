@@ -19,6 +19,8 @@ import { hasSignalwireRtp, summarizeSignalwireMedia } from '../lib/sw-media-stat
 import { startSignalwireRingback, stopSignalwireRingback } from '../lib/sw-ringback';
 import { createSwTransport, type SwCall, type SwLinkState, type SwTransport } from '../lib/sw-sip';
 
+import { swMicrophoneForCall } from './use-sw-microphone';
+
 /**
  * The SignalWire phone runtime. One per tab, held in a module-level store so moving
  * between portal pages never drops a call.
@@ -498,7 +500,10 @@ async function place(
     destination: intent.destinationE164 ?? destination,
   });
   try {
-    activeCall = await transport.call(intent.sipTarget, { intentId: intent.intentId });
+    activeCall = await transport.call(intent.sipTarget, {
+      intentId: intent.intentId,
+      microphoneId: swMicrophoneForCall(),
+    });
   } catch (error) {
     void report('failed', {
       reason: error instanceof Error ? error.message.slice(0, 100) : 'invite_failed',

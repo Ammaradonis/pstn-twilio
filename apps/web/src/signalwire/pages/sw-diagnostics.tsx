@@ -203,7 +203,7 @@ export function SwDiagnosticsPage() {
       </SwCard>
 
       <SwCard title="Runtime log">
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-slate-950 p-3 text-xs text-slate-100">
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-3 text-xs text-slate-100">
           {log.length ? log.join('\n') : 'Nothing yet.'}
         </pre>
       </SwCard>

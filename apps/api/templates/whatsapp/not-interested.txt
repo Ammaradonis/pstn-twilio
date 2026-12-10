@@ -1,0 +1,40 @@
+STATUS: not interested
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} at {{call_time}} on {{called_number}} and got a not interested. Respect that completely, no pitch coming. I called from {{my_number}}.
+
+I build phone agents for {{category}} owners and I am asking them what they think of it, that is all.
+
+One question if you will give me the time. How are calls handled now while you are on the mat?
+
+{{call_note}}
+==============================
+DM 2
+
+Some schools do not need what I do. If someone always answers, calls get returned within the hour and trials get booked on the spot, you are fine and I mean that.
+
+Most owners believe that is them until they check the call log. That is the only reason I am still in your messages.
+
+Worth a look this week?
+
+==============================
+DM 3
+
+If you are curious, my demo is {{demo_number}}.
+
+Call it, ask it whatever a parent would, then tell me what you would hate about it. That is the most useful thing you could tell me.
+
+Ask about {{programme}} if you want to watch it try.
+
+No need to be polite about it, honestly.
+
+==============================
+DM 4
+
+Last one from me, then I will leave it.
+
+If I have got this wrong, say so and I will stop. If not, you know where the demo is, {{demo_number}}.
+
+One last question. How many calls did {{school_name}} miss last week? Check the log, do not guess.

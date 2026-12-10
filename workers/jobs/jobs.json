@@ -1,0 +1,137 @@
+{
+  "$comment": "The PC jobs the Jobs dashboard can move to the FreeSWITCH server. Paths are relative to the repo root. `state` is what moves with the job: whole files, or a folder (with `newestDirs` = only its top-level files plus its N newest sub-folders, and `exclude` = tar patterns). Read by run-job.cjs (PC) and infra/jobs (server). `server` is how infra/jobs/runner.cjs runs it in a container: image (python|node), command, cwd, every (always|1h|6h), memoryMb, cpus, shmMb, env, cache (a folder kept on the server only), scraper (mount the Maps scraper), readState (another job's progress, read-only).",
+  "server": {
+    "host": "2.31.210.157",
+    "user": "root",
+    "key": "~/.ssh/hetzner_key",
+    "dir": "/opt/bestsoftphone-jobs",
+    "images": {
+      "python": "bestsoftphone/jobs-python:1",
+      "node": "mcr.microsoft.com/playwright:v1.58.2-noble"
+    },
+    "reserveMb": 1024
+  },
+  "jobs": {
+    "email-finder": {
+      "pc": {
+        "command": ["workers/email-finder/.venv/Scripts/pythonw.exe", "-m", "email_finder.worker"],
+        "cwd": "workers/email-finder",
+        "env": {
+          "EMAIL_FINDER_SUPERVISED": "1"
+        },
+        "restartCode": 75
+      },
+      "pcWhileOnServer": {
+        "env": {
+          "EMAIL_FINDER_ROLE": "phone"
+        }
+      },
+      "state": [],
+      "server": {
+        "image": "python",
+        "command": ["python", "-m", "email_finder.worker"],
+        "cwd": "workers/email-finder",
+        "every": "always",
+        "memoryMb": 2560,
+        "cpus": 1.5,
+        "shmMb": 512,
+        "env": {
+          "EMAIL_FINDER_ROLE": "research",
+          "EMAIL_FINDER_GALAXY": "off",
+          "EMAIL_FINDER_GOOGLE_COOKIES": "off"
+        },
+        "cache": "workers/email-finder/.cache",
+        "needMb": 1800
+      }
+    },
+    "maps-refresh": {
+      "pc": {
+        "command": ["C:/Program Files/nodejs/node.exe", "workers/maps-refresh/refresh.cjs", "run"],
+        "cwd": "."
+      },
+      "state": [
+        {
+          "path": ".cache/maps-refresh",
+          "newestDirs": 1,
+          "exclude": ["scraper.log", "refresh.lock", "refresh.log"]
+        }
+      ],
+      "server": {
+        "image": "node",
+        "command": ["node", "workers/maps-refresh/refresh.cjs", "run"],
+        "cwd": ".",
+        "every": "1h",
+        "memoryMb": 2560,
+        "cpus": 1.5,
+        "shmMb": 1024,
+        "env": {
+          "MAPS_SCRAPER_DIR": "/work/scraper",
+          "MAPS_REFRESH_WORKERS": "1"
+        },
+        "scraper": true,
+        "needMb": 1600
+      }
+    },
+    "opening-hours": {
+      "pc": {
+        "command": [
+          "C:/Program Files/nodejs/node.exe",
+          "workers/maps-refresh/opening-hours.cjs",
+          "run"
+        ],
+        "cwd": "."
+      },
+      "state": [".cache/opening-hours/website-hours.json", ".cache/opening-hours/status.json"],
+      "server": {
+        "image": "node",
+        "command": ["node", "workers/maps-refresh/opening-hours.cjs", "run"],
+        "cwd": ".",
+        "every": "6h",
+        "memoryMb": 768,
+        "cpus": 1,
+        "readState": ["maps-refresh:.cache/maps-refresh"],
+        "needMb": 400
+      }
+    },
+    "meta-ads": {
+      "pc": {
+        "command": [
+          "powershell.exe",
+          "-NoProfile",
+          "-NonInteractive",
+          "-WindowStyle",
+          "Hidden",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "workers/meta-ads/start.ps1"
+        ],
+        "cwd": "workers/meta-ads",
+        "pidFile": ".cache/meta-ads/worker.pid",
+        "pidMatch": "run.py"
+      },
+      "state": [
+        ".cache/meta-ads/ads.sqlite",
+        ".cache/meta-ads/inventory.json",
+        ".cache/meta-ads/prospects.json",
+        ".cache/meta-ads/prospects.csv",
+        ".cache/meta-ads/advertisers.csv",
+        ".cache/meta-ads/status.json"
+      ],
+      "server": {
+        "image": "python",
+        "command": ["python", "workers/meta-ads/run.py", "--all-time"],
+        "cwd": ".",
+        "every": "1h",
+        "memoryMb": 2048,
+        "cpus": 1.5,
+        "shmMb": 1024,
+        "env": {
+          "META_ADS_BROWSER": "chromium"
+        },
+        "needMb": 1200,
+        "cache": "workers/email-finder/.cache"
+      }
+    }
+  }
+}

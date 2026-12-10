@@ -9,7 +9,6 @@ import argparse
 import asyncio
 import csv
 import json
-import msvcrt
 import os
 import re
 import sqlite3
@@ -106,6 +105,36 @@ async def body_text(page) -> str:
 def now():
     return datetime.now(timezone.utc).isoformat()
 
+
+
+def lock_file(lock) -> None:
+    """One pass per profile: a non-blocking lock on the first byte (Windows or Linux)."""
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.lockf(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+
+
+def unlock_file(lock) -> None:
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.lockf(lock.fileno(), fcntl.LOCK_UN, 1)
+
+
+async def launch_browser(p):
+    """Edge on the PC (as before). On the server (the Jobs dashboard's switch),
+    META_ADS_BROWSER=chromium uses Playwright's own Chromium, in a profile of its own."""
+    channel = (os.environ.get('META_ADS_BROWSER') or 'msedge').strip().lower()
+    if channel == 'chromium':
+        return await p.chromium.launch_persistent_context(
+            str(OUT / 'browser-chromium'), headless=True, locale='en-US')
+    return await p.chromium.launch_persistent_context(
+        str(OUT / 'browser'), channel=channel, headless=True, locale='en-US')
 
 class Pipeline:
     def __init__(self, args):
@@ -484,7 +513,7 @@ class Pipeline:
         self.status('starting')
         try:
             async with async_playwright() as p:
-                ctx = await p.chromium.launch_persistent_context(str(OUT / 'browser'), channel='msedge', headless=True, locale='en-US')
+                ctx = await launch_browser(p)
                 try:
                     await import_once(ctx, ROOT / 'www.facebook.com_cookies.txt', FACEBOOK_HOSTS, OUT / 'browser', '.cookies-imported')
                     async with asyncio.TaskGroup() as group:
@@ -536,7 +565,7 @@ if __name__ == '__main__':
             lock.flush()
         lock.seek(0)
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            lock_file(lock)
         except OSError:
             raise SystemExit('A Meta ads worker already holds this profile. Stop it before launching another.')
         try:
@@ -544,4 +573,4 @@ if __name__ == '__main__':
             asyncio.run(Pipeline(args).run())
         finally:
             lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            unlock_file(lock)

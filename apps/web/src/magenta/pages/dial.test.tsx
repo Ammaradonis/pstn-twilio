@@ -84,6 +84,7 @@ vi.mock('../../components/ai-agent-panel', () => ({ AiAgentPanel: () => null }))
 vi.mock('../../components/email-finder-status', () => ({ EmailFinderStatus: () => null }));
 vi.mock('../../components/deepen-switch', () => ({ DeepenSwitch: () => null }));
 vi.mock('../../components/phone-hunter-switch', () => ({ PhoneHunterSwitch: () => null }));
+vi.mock('../../components/whatsapp-panel', () => ({ WhatsAppPanel: () => null }));
 vi.mock('../../components/social-enrichment-button', () => ({
   SocialEnrichmentButton: () => null,
 }));

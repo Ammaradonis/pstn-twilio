@@ -1,0 +1,36 @@
+STATUS: out of service number
+
+==============================
+DM 1
+
+{{greeting}} Not even sure this is the right place to reach you. I called {{called_number}} for {{school_name}} at {{call_time}} and got the not in service message. I called from {{my_number}}.
+
+If you switched numbers, the old one might still be listed somewhere, and a parent who calls it will assume you closed.
+
+Ammar here, I build phone agents for {{category}} owners. Which number are parents actually supposed to call?
+
+{{call_note}}
+==============================
+DM 2
+
+Flagging it once more, then I will stop.
+
+You have {{rating}} stars and {{review_count}} reviews, so people are still finding {{school_name}} on google. If that is where the dead number is listed, some of them are calling it and giving up right now.
+
+==============================
+DM 3
+
+Once the line is sorted, my demo on {{demo_number}} is what a caller could get instead.
+
+Call it when you have two minutes and ask what a parent would, then tell me what you think. No rush, the number is not going anywhere.
+
+It knows {{programme}} inside out, which is the part parents notice.
+
+==============================
+DM 4
+
+Last one from me. Ring the old number from your own phone when you get a minute, you will hear what a parent hears.
+
+If it is already fixed, ignore me. If you want to compare, the demo is {{demo_number}}.
+
+One question. Where else is that old number still listed?

@@ -4,6 +4,7 @@ import type {
   EmailFinderFindDto,
   PhoneNumberDto,
   SmsMessageDto,
+  WhatsAppThreadDto,
 } from '../dto/index';
 import type {
   WsSoftphoneCallEvent,
@@ -24,6 +25,8 @@ export const WS_EVENTS = {
   CALL_STATUS_UPDATED: 'call.status.updated',
   AI_CALL_UPDATED: 'ai-call.updated',
   EMAIL_FINDER_FOUND: 'email-finder.found',
+  /** One WhatsApp thread moved on the A20e (a DM sent, a reply, a refusal). */
+  WHATSAPP_PROGRESS: 'whatsapp.progress',
   VOICE_APP_SYNC: 'voice-app.sync',
   VOICE_APP_CALL_ANSWERED: 'voice-app.call-answered',
   TWILIO_WEBHOOK_ERROR: 'twilio.webhook.error',
@@ -88,6 +91,14 @@ export interface WsAiCallEvent {
 
 export interface WsEmailFinderFoundEvent {
   find: EmailFinderFindDto;
+}
+
+export interface WsWhatsAppProgressEvent {
+  spreadsheetId: string;
+  sheetTitle: string;
+  thread: WhatsAppThreadDto;
+  /** What the run's owner should read at a glance: "sent", "replied", … */
+  summary: string;
 }
 
 export interface WsSystemHealthEvent {

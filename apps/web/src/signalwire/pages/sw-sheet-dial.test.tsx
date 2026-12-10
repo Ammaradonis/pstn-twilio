@@ -3,6 +3,8 @@ import { act, fireEvent, render as renderBase, screen, waitFor } from '@testing-
 import type { ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useSwLineStore } from '../lib/sw-line';
+
 import { SwSheetDialPage } from './sw-sheet-dial';
 
 /** The SignalWire Dial page is the shared Dial workspace over the SignalWire call server. */
@@ -55,7 +57,7 @@ function stubWebRtc() {
 }
 
 async function dial(number: string) {
-  await screen.findByRole('combobox');
+  await screen.findByText('Caller ID:', { exact: false });
   fireEvent.change(screen.getByLabelText('Destination (E.164)'), { target: { value: number } });
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Call' }));
@@ -107,6 +109,58 @@ vi.mock('../../lib/api-client', () => {
     }
   }
 
+  // The WhatsApp dashboard reads its tab's run on mount. Null settings and an
+  // empty run make it render its closed summary and nothing else.
+  const whatsappIdle = {
+    runId: null,
+    status: null,
+    tags: [],
+    settings: {
+      dailyLimit: 30,
+      hourlyLimit: 6,
+      gapSeconds: 90,
+      windowStart: 9,
+      windowEnd: 20,
+      timeZone: 'America/Chicago',
+      paused: false,
+    },
+    totals: {
+      threads: 0,
+      rows: 0,
+      queued: 0,
+      sent: 0,
+      replied: 0,
+      notOnWhatsApp: 0,
+      invalidNumber: 0,
+      held: 0,
+      failed: 0,
+      finished: 0,
+    },
+    today: {
+      sent: 0,
+      limit: 30,
+      remaining: 30,
+      lastHour: 0,
+      hourlyLimit: 6,
+      nextAt: null,
+      waitReason: null,
+    },
+    steps: [],
+    coverage: {
+      rows: 0,
+      rowsWithTag: 0,
+      numbers: 0,
+      primary: 0,
+      more: 0,
+      withoutNumber: 0,
+      withoutTag: 0,
+    },
+    recent: [],
+    workerOnline: true,
+    workerLastSeen: null,
+    startedAt: null,
+    updatedAt: null,
+  };
   return {
     ApiError: MockApiError,
     api: {
@@ -155,6 +209,16 @@ vi.mock('../../lib/api-client', () => {
         status: vi.fn().mockResolvedValue({ ...finderStatus, jobId: null, status: null }),
         setRunning: vi.fn(),
       },
+      // The WhatsApp dashboard reads its tab's run on mount: none here.
+      whatsapp: {
+        settings: vi.fn().mockResolvedValue(null),
+        saveSettings: vi.fn(),
+        start: vi.fn(),
+        status: vi.fn().mockResolvedValue(whatsappIdle),
+        preview: vi.fn().mockResolvedValue(null),
+        setRunStatus: vi.fn(),
+        retryThread: vi.fn(),
+      },
       // The Dial page's "FB groups" panel polls this on mount. Without it the
       // page throws inside the query and every dial test slows to a timeout.
       fbGroups: {
@@ -174,6 +238,7 @@ function makeState(canCallPstn = true) {
     bootstrap: {
       callerIds: [
         { id: 'cid1', e164: '+15093004000', label: 'Main', active: true, gatewayConfigured: true },
+        { id: 'cid2', e164: '+15093004001', label: 'Spare', active: true, gatewayConfigured: true },
       ],
       settings: { defaultCallerIdId: 'cid1' },
       readiness: { canCallPstn },
@@ -185,6 +250,7 @@ function makeState(canCallPstn = true) {
 describe('SignalWire Dial page (shared Dial workspace)', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    useSwLineStore.setState({ lineId: null });
     stubWebRtc();
     sw.state = makeState();
     sw.callNumber.mockReset().mockImplementation(async () => {
@@ -195,7 +261,13 @@ describe('SignalWire Dial page (shared Dial workspace)', () => {
   it('has the Twilio page layout, no recording, and keeps the call-back number', async () => {
     render(<SwSheetDialPage />);
     expect(screen.getByRole('heading', { name: 'Dial · SignalWire' })).toBeTruthy();
-    await screen.findByRole('combobox');
+    // As on the Twilio page: the number is picked in the header, the page shows it.
+    expect(await screen.findByText('+15093004000')).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /509\) 300-4001/ })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Microphone' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Automatic' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
     expect((screen.getByLabelText('Destination (E.164)') as HTMLInputElement).value).toBe(
       '+13125550177',
     );
@@ -204,10 +276,28 @@ describe('SignalWire Dial page (shared Dial workspace)', () => {
     ).toBe(true);
   });
 
-  it('dials from the selected caller ID', async () => {
+  it('dials from the default caller ID until another is picked', async () => {
     render(<SwSheetDialPage />);
     await dial('+1 312 555 0123');
     await waitFor(() => expect(sw.callNumber).toHaveBeenCalledWith('+13125550123', 'cid1'));
+  });
+
+  it('dials from the number picked in the header', async () => {
+    useSwLineStore.getState().setLineId('cid2');
+    render(<SwSheetDialPage />);
+    expect(await screen.findByText('+15093004001')).toBeTruthy();
+    await dial('+1 312 555 0123');
+    await waitFor(() => expect(sw.callNumber).toHaveBeenCalledWith('+13125550123', 'cid2'));
+    expect(window.localStorage.getItem('pstn-signalwire.line')).toBe('cid2');
+  });
+
+  it('says so while no caller ID is assigned', async () => {
+    sw.state = {
+      ...makeState(),
+      bootstrap: { ...(makeState().bootstrap as object), callerIds: [] },
+    };
+    render(<SwSheetDialPage />);
+    expect(await screen.findByText(/No SignalWire caller ID is assigned to you yet/)).toBeTruthy();
   });
 
   it('says so, and does not dial, while the account cannot call the PSTN', async () => {

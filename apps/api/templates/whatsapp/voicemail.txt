@@ -1,0 +1,34 @@
+STATUS: voicemail
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} on {{called_number}} at {{call_time}} and got voicemail. I called from {{my_number}} if you want to check the log.
+
+Not a complaint. But most parents hang up at the beep and try the next school, so you never see that call at all.
+
+Ammar here, I build phone agents for {{category}} owners. One thing, how fast does someone get back to a voicemail at your place?
+
+{{call_note}}
+==============================
+DM 2
+
+Look at last week's voicemails, then think about everyone who called and did not leave one.
+
+That is the invisible half. Before {{opens_at}} every call goes straight to the beep anyway, so a parent on their lunch break never reaches anybody.
+
+==============================
+DM 3
+
+Here is what it sounds like when the phone is answered instead.
+
+Call my demo on {{demo_number}} and ask what a parent would. Then reply with what it got right or wrong. No pitch, I want the honest reaction.
+
+Ask about {{programme}} if you want the hard question.
+
+==============================
+DM 4
+
+Last one. If voicemail works fine for you, say so and I will stop.
+
+If not, the demo is still {{demo_number}}. One question before I go. How many trials does {{school_name}} book in a normal week?

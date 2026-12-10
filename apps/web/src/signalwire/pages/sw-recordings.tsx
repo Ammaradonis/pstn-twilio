@@ -34,7 +34,7 @@ export function SwRecordingsPage() {
       )}
       {recordings.data?.length === 0 && <SwEmpty>No recordings.</SwEmpty>}
       {recordings.data && recordings.data.length > 0 && (
-        <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-sm shadow-sm">
+        <ul className="divide-y divide-slate-100 rounded border border-slate-200 bg-white text-sm">
           {recordings.data.map((recording) => (
             <li key={recording.id} className="px-4 py-3">
               {new Date(recording.createdAt).toLocaleString()} · {recording.status}

@@ -1,0 +1,16 @@
+# The email finder and the Meta ads pass on the server (Jobs dashboard). The PC's
+# workers/email-finder/requirements.txt without the phone (uiautomator2), the
+# unused Vertex client and the test tools; pinned to the versions the PC runs.
+spacy==3.8.16
+httpx>=0.28
+playwright==1.63.0
+beautifulsoup4>=4.12
+lxml>=5.3
+dnspython>=2.7
+email-validator>=2.2
+rapidfuzz>=3.10
+tldextract>=5.1
+python-dotenv>=1.0
+google-auth>=2.28
+google-auth-httplib2>=0.2
+websockets

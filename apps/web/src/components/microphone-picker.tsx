@@ -1,8 +1,21 @@
 import type { useVoiceDevice } from '../hooks/use-voice-device';
 
-type Props = { voice: ReturnType<typeof useVoiceDevice> };
+/** What the card needs from a phone: the Twilio device, or the SignalWire microphone choice. */
+export type MicrophoneChoice = Pick<
+  ReturnType<typeof useVoiceDevice>,
+  | 'microphoneInputs'
+  | 'selectedMicrophoneId'
+  | 'microphoneBusy'
+  | 'microphoneError'
+  | 'browserSupported'
+  | 'micPermission'
+  | 'selectMicrophone'
+  | 'refreshMicrophones'
+>;
 
-export function MicrophonePicker({ voice }: Props) {
+type Props = { voice: MicrophoneChoice; note?: string };
+
+export function MicrophonePicker({ voice, note }: Props) {
   const inputs = voice.microphoneInputs ?? [];
   const routes = inputs.filter(
     (input) => input.deviceId !== 'default' && input.deviceId !== 'communications',
@@ -37,7 +50,7 @@ export function MicrophonePicker({ voice }: Props) {
         On Android, earpiece and speakerphone choices also change call playback. The Galaxy A36
         browser does not reliably expose separate top and bottom microphones; Android chooses the
         microphones for each route. Separate microphones can only be selected if your browser lists
-        them.
+        them.{note ? ` ${note}` : ''}
       </p>
       {voice.microphoneError && (
         <p role="alert" className="mt-2 text-xs text-rose-700">

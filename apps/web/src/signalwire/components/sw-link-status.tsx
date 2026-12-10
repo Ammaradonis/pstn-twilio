@@ -2,8 +2,9 @@ import type { SwPhase } from '../hooks/use-sw-phone';
 import type { SwLinkState } from '../lib/sw-sip';
 
 /**
- * The registration indicator. Green means one thing only: the SignalWire call server
- * answered this browser's REGISTER with 200 OK. Everything else is amber, red or grey.
+ * What the registration state means, in words (the header's Phone pill shows it as a
+ * tooltip). Green means one thing only: the SignalWire call server answered this
+ * browser's REGISTER with 200 OK. Everything else is amber, red or grey.
  */
 export function swLinkLabel(phase: SwPhase, link: SwLinkState): { text: string; dot: string } {
   if (phase === 'unavailable') return { text: 'SignalWire API unreachable', dot: 'bg-rose-500' };
@@ -25,17 +26,4 @@ export function swLinkLabel(phase: SwPhase, link: SwLinkState): { text: string; 
     default:
       return { text: 'Not connected', dot: 'bg-slate-300' };
   }
-}
-
-export function SwLinkStatus({ phase, link }: { phase: SwPhase; link: SwLinkState }) {
-  const label = swLinkLabel(phase, link);
-  return (
-    <span
-      className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700"
-      aria-live="polite"
-    >
-      <span className={`h-2 w-2 rounded-full ${label.dot}`} aria-hidden />
-      {label.text}
-    </span>
-  );
 }

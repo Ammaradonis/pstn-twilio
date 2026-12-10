@@ -1,0 +1,20 @@
+[Unit]
+Description=BestSoftphone jobs runner (PC jobs moved here by the Jobs dashboard)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=BSP_JOBS_DIR=/opt/bestsoftphone-jobs
+ExecStart=/usr/local/bin/node /opt/bestsoftphone-jobs/code/infra/jobs/runner.cjs
+Restart=always
+RestartSec=10
+# Give the containers time to stop (and the leases to be released) on shutdown.
+TimeoutStopSec=400
+Nice=10
+StandardOutput=append:/opt/bestsoftphone-jobs/runner.log
+StandardError=append:/opt/bestsoftphone-jobs/runner.log
+
+[Install]
+WantedBy=multi-user.target

@@ -138,6 +138,9 @@ model User {
   softphoneMessages   SoftphoneMessage[]
   softphoneRecordings SoftphoneRecording[]
   softphoneVoicemails SoftphoneVoicemail[]
+  whatsappSettings    WhatsAppSettings?
+  whatsappRuns        WhatsAppRun[]
+  whatsappSends       WhatsAppSend[]
 
   @@map("users")
 }
@@ -1509,6 +1512,124 @@ model PstnWebhookEvent {
 }
 
 // ===========================================================================
+// ── WhatsApp outreach on the A20e ─────────────────────────────────────────────
+
+// The daily limits the dashboard edits: DMs per day and hour, the gap between
+// two of them, the local window they may go out in, and the switch that stops
+// every run at once.
+model WhatsAppSettings {
+  id          String   @id @default(uuid())
+  userId      String   @unique @map("user_id")
+  dailyLimit  Int      @default(30) @map("daily_limit")
+  hourlyLimit Int      @default(6) @map("hourly_limit")
+  gapSeconds  Int      @default(90) @map("gap_seconds")
+  windowStart Int      @default(9) @map("window_start")
+  windowEnd   Int      @default(20) @map("window_end")
+  timeZone    String   @default("America/Chicago") @map("time_zone")
+  paused      Boolean  @default(false)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("whatsapp_settings")
+}
+
+// One rolling run per tab: the tags it messages and the limits it was started
+// with. A run is a switch like Deepen: turning it on re-scans the tab.
+model WhatsAppRun {
+  id            String    @id @default(uuid())
+  userId        String    @map("user_id")
+  spreadsheetId String    @map("spreadsheet_id")
+  sheetTitle    String    @map("sheet_title")
+  // JSON array of the CallStatusTags this run messages.
+  tags          Json
+  // RUNNING | PAUSED | DONE | CANCELLED
+  status        String    @default("RUNNING")
+  dailyLimit    Int       @map("daily_limit")
+  hourlyLimit   Int       @map("hourly_limit")
+  gapSeconds    Int       @map("gap_seconds")
+  windowStart   Int       @map("window_start")
+  windowEnd     Int       @map("window_end")
+  timeZone      String    @map("time_zone")
+  // What the last scan found: rows, rows with a tag, numbers, and the two skips.
+  coverage      Json?
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  finishedAt    DateTime? @map("finished_at")
+
+  user    User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  threads WhatsAppThread[]
+
+  @@unique([userId, spreadsheetId, sheetTitle])
+  @@map("whatsapp_runs")
+}
+
+// One conversation: a number of one sheet row, its wa.me link (digits only, no
+// plus) and how far it has got through its tag's four-step sequence.
+model WhatsAppThread {
+  id          String    @id @default(uuid())
+  runId       String    @map("run_id")
+  // The sheet row's identity (see email-finder.service.fingerprint).
+  fingerprint String
+  rowIndex    Int       @map("row_index")
+  school      String
+  numberE164  String    @map("number_e164")
+  // https://wa.me/<digits>
+  link        String
+  // primary (the phoneNumber cell) | more (a morePhoneNumbers cell)
+  kind        String    @default("primary")
+  tag         String
+  sequenceKey String    @map("sequence_key")
+  // The facts the DMs are personalised with, snapshotted when it was queued.
+  vars        Json?
+  // PENDING | SENDING | SENT | SENT_UNVERIFIED | REPLIED | NOT_ON_WHATSAPP |
+  // INVALID_NUMBER | HELD | FAILED
+  status      String    @default("PENDING")
+  // The last step sent (0 = nothing yet).
+  step        Int       @default(0)
+  nextAt      DateTime? @map("next_at")
+  sentAt      DateTime? @map("sent_at")
+  claimedAt   DateTime? @map("claimed_at")
+  leaseToken  String?   @map("lease_token")
+  attempts    Int       @default(0)
+  notes       String?
+  // How the phone opened the chat: "wa.me link" or "send scheme".
+  via         String?
+  // The body of the last DM sent, kept for the record.
+  message     String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  run   WhatsAppRun    @relation(fields: [runId], references: [id], onDelete: Cascade)
+  sends WhatsAppSend[]
+
+  @@unique([runId, fingerprint, numberE164])
+  @@index([runId, status, nextAt])
+  @@map("whatsapp_threads")
+}
+
+// Every DM the phone took. The user's rolling day count (the daily limit) and
+// the hourly count are read from here, so what the dashboard shows is what the
+// phone actually sent.
+model WhatsAppSend {
+  id       String   @id @default(uuid())
+  threadId String   @map("thread_id")
+  userId   String   @map("user_id")
+  step     Int
+  body     String
+  // SENT | SENT_UNVERIFIED
+  status   String
+  sentAt   DateTime @default(now()) @map("sent_at")
+
+  thread WhatsAppThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  user   User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, sentAt])
+  @@index([threadId, step])
+  @@map("whatsapp_sends")
+}
+
 // SIGNALWIRE PLATFORM  (/signalwire/*)
 //
 // A THIRD, independent calling stack, added alongside the Twilio one and the

@@ -40,6 +40,7 @@ import { SheetDialer } from './sheet-dialer';
 import { SocialEnrichmentButton } from './social-enrichment-button';
 import { readPersistedSpreadsheet, SpreadsheetPicker } from './spreadsheet-picker';
 import { VoiceRecovery } from './voice-recovery';
+import { WhatsAppPanel } from './whatsapp-panel';
 
 const DIALPAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#', '+'] as const;
 // Storage keys are '<prefix>.<name>'; Twilio's prefix is 'pstn-twilio', the keys it always had.
@@ -1445,6 +1446,13 @@ export function DialWorkspace({
         {spreadsheetId && sheetTitle && (
           <PersonalizeButton
             key={`personalize:${spreadsheetId}:${sheetTitle}`}
+            spreadsheetId={spreadsheetId}
+            sheetTitle={sheetTitle}
+          />
+        )}
+        {spreadsheetId && sheetTitle && (
+          <WhatsAppPanel
+            key={`whatsapp:${spreadsheetId}:${sheetTitle}`}
             spreadsheetId={spreadsheetId}
             sheetTitle={sheetTitle}
           />

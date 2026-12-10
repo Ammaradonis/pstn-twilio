@@ -316,6 +316,37 @@ area code ranks higher, a footer number and a toll-free line rank lower. Rows
 wait behind the address hunt and ahead of Deepen; a row whose cell is already
 full is not queued.
 
+## WhatsApp outreach on the phone
+
+The Dial page's **WhatsApp** panel starts a run for the tab; the worker claims
+one DM at a time and sends it from the phone's own WhatsApp through a
+`https://wa.me/<digits>` link (digits only — wa.me refuses a `+`). Every row whose
+Status cell names a chosen tag is messaged on its `phoneNumber` **and** on every
+number in `morePhoneNumbers`, each with that tag's four-DM sequence: the email
+sequence paraphrased into a chat, personalised from the row and from what the
+finder learned about the school, and with no links in it at all.
+
+`email_finder/android.py` (`Galaxy.whatsapp`) opens the link, taps the browser's
+"Continue to chat" / the app chooser when they appear, falls back to
+`whatsapp://send` if the link path cannot reach the chat, verifies the chat and
+the typed text, taps Send, and confirms the message is in the thread. A reply
+already in the thread ends that number's sequence; a rate limit, a ban notice or
+a login screen pauses WhatsApp and is never retried through; an unreadable screen
+is dumped to `.cache/whatsapp-screens` and reported as held.
+
+`email_finder/whatsapp_runner.py` is the loop (`WhatsApp sender started` in the
+log), and the API owns the limits the dashboard edits: DMs per day, per hour, the
+gap, and the local sending window. Nothing sends while the run is paused or the
+dashboard's **hold every send** is on.
+
+The webhook details, the sequence format and the ban risk are in
+[docs/WHATSAPP.md](../../docs/WHATSAPP.md).
+
+```powershell
+# Check the phone path before a run: opens the chat and sends nothing.
+.venv\Scripts\python scripts\whatsapp_phone.py probe +15127190123
+```
+
 ## Recovery, limits and evaluation
 
 SQLite caches searches and pages, stores daily request reservations and keeps an

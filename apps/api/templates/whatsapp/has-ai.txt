@@ -1,0 +1,34 @@
+STATUS: has an AI
+
+==============================
+DM 1
+
+{{greeting}} I called {{school_name}} on {{called_number}} at {{call_time}} and an AI picked up. I called from {{my_number}} so you can pull the recording if you keep them.
+
+Respect, you are ahead of most schools on this. I build one too, only for {{category}} owners.
+
+Up for a side by side? One question first. How often do you actually listen to what yours tells callers?
+
+{{call_note}}
+==============================
+DM 2
+
+Most AI receptionists are built for dentists and plumbers, then pointed at a gym.
+
+Ask yours the difference between {{programme}} and the next age group up, whether a 12 year old can join the adult class, what the testing fees are. The answers are where it shows.
+
+==============================
+DM 3
+
+Then ask mine the same at {{demo_number}}. Same questions, both lines, two minutes.
+
+Reply with which one you would rather be the parent on. Whatever you say, I will take it.
+
+==============================
+DM 4
+
+Last one from me. If yours handles all of that, you are sorted and I will leave you alone.
+
+If it does not, {{demo_number}} is the comparison.
+
+Final question. What does yours do when a parent asks to book a trial at 9pm on a Sunday?

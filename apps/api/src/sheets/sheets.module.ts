@@ -21,6 +21,8 @@ import {
   SheetsController,
 } from './sheets.controller';
 import { SheetsService } from './sheets.service';
+import { WhatsAppController, WhatsAppWorkerController } from './whatsapp.controller';
+import { WhatsAppService } from './whatsapp.service';
 
 // PrismaModule and RedisModule are global.
 @Module({
@@ -33,6 +35,8 @@ import { SheetsService } from './sheets.service';
     FbGroupsWorkerController,
     MetaAdsController,
     MetaAdsWorkerController,
+    WhatsAppController,
+    WhatsAppWorkerController,
   ],
   providers: [
     SheetsConfig,
@@ -47,6 +51,7 @@ import { SheetsService } from './sheets.service';
     FbGroupsService,
     MetaAdOutreachService,
     MetaAdsService,
+    WhatsAppService,
     FinderWorkerGuard,
   ],
 })
