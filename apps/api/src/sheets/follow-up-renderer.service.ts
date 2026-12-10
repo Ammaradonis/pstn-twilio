@@ -20,6 +20,8 @@ import { hoursCells } from './opening-hours';
 import { SheetsConfig } from './sheets.config';
 import { SheetsService } from './sheets.service';
 import { cellHasPhone, nationalDigits } from './sheets.util';
+import { withPostParagraph, type PostState } from './social-post';
+import { SocialPostsService } from './social-posts.service';
 
 export interface RenderedFollowUp {
   subject: string;
@@ -27,6 +29,10 @@ export interface RenderedFollowUp {
   // The email actually rendered: emails that need data this lead lacks are skipped.
   step: number;
   region: Region;
+  /** The school's social post is told in this email: record the step once it is sent. */
+  mentionsPost: boolean;
+  /** The post is still queued for the phone: the sweep holds the email until then at most. */
+  postWaitUntil: Date | null;
 }
 
 @Injectable()
@@ -37,6 +43,7 @@ export class FollowUpRenderer {
     private readonly prisma: PrismaService,
     private readonly sheets: SheetsService,
     private readonly cfg: SheetsConfig,
+    private readonly posts: SocialPostsService,
   ) {}
 
   /** Email `fromStep` of the sequence, or the next one this lead has data for; null when none is left. */
@@ -55,12 +62,31 @@ export class FollowUpRenderer {
     });
     const vars = buildSequenceVars(row, log, region);
     const emails = loadSequence(key);
+    // One email of every sequence tells one of the school's own posts (social-post.ts).
+    const post = await this.postState(log, row);
     for (let step = Math.max(1, fromStep); step <= SEQUENCE_LENGTH; step++) {
       const rendered = renderSequenceEmail(emails[step - 1]!, vars, region);
-      if (rendered) return { ...rendered, step, region };
+      if (rendered && post.kind === 'found') {
+        const body = withPostParagraph(rendered.body, post.post.paragraph);
+        return { ...rendered, body, step, region, mentionsPost: true, postWaitUntil: null };
+      }
+      if (rendered) {
+        const postWaitUntil = post.kind === 'waiting' ? post.until : null;
+        return { ...rendered, step, region, mentionsPost: false, postWaitUntil };
+      }
       this.logger.warn(`Skipping email ${step} of "${key}" for push ${log.id}: missing lead data.`);
     }
     return null;
+  }
+
+  private async postState(log: SheetsPushLog, row: RowData): Promise<PostState> {
+    if (log.socialPostStep !== null && log.socialPostStep !== undefined) return { kind: 'none' };
+    try {
+      return await this.posts.stateFor(row, log.schoolName, log.emailDueAt, new Date());
+    } catch (err) {
+      this.logger.warn(`Reading the post for push ${log.id} failed: ${(err as Error).message}`);
+      return { kind: 'none' };
+    }
   }
 
   /** The lead's opening-hours cells as U.S. Conquest has them now ({} when unknown). */

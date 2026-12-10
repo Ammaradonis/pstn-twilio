@@ -102,6 +102,7 @@ describe('NumbersService.purchase', () => {
       voiceWebhookUrl: 'https://example.com/webhooks/twilio/voice/inbound',
       smsWebhookUrl: 'https://example.com/webhooks/twilio/messaging/inbound',
       statusCallbackUrl: 'https://example.com/webhooks/twilio/voice/status',
+      inboundCallsEnabled: true,
       active: true,
       purchasedAt: new Date('2026-05-19T00:00:00Z'),
       updatedAt: new Date('2026-05-19T00:00:00Z'),
@@ -154,6 +155,95 @@ describe('NumbersService.purchase', () => {
     expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'number.purchased', entityId: 'n1' }),
     );
+  });
+});
+
+describe('NumbersService.update', () => {
+  const owned = {
+    id: 'n1',
+    userId: 'u1',
+    phoneNumberE164: '+18776524532',
+    twilioIncomingPhoneNumberSid: 'PN1',
+    friendlyName: 'Demo',
+    tags: null,
+    active: true,
+    inboundCallsEnabled: false,
+    purchasedAt: new Date('2026-12-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+  };
+
+  it('switches incoming calls on and audits the change as its own action', async () => {
+    const prisma = {
+      phoneNumber: {
+        findUnique: vi.fn().mockResolvedValue(owned),
+        update: vi.fn().mockResolvedValue({ ...owned, inboundCallsEnabled: true }),
+      },
+    };
+    const audit = { log: vi.fn().mockResolvedValue(undefined) };
+    const service = buildService({ prisma, audit });
+
+    const result = await service.update({ userId: 'u1', role: UserRole.OWNER }, 'n1', {
+      inboundCallsEnabled: true,
+    });
+
+    expect(prisma.phoneNumber.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'n1' },
+        data: expect.objectContaining({ inboundCallsEnabled: true }),
+      }),
+    );
+    expect(result.inboundCallsEnabled).toBe(true);
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'number.inbound_calls_enabled',
+        entityId: 'n1',
+        metadata: expect.objectContaining({ phoneNumber: '+18776524532' }),
+      }),
+    );
+  });
+
+  it('switches incoming calls off without touching the other fields', async () => {
+    const prisma = {
+      phoneNumber: {
+        findUnique: vi.fn().mockResolvedValue({ ...owned, inboundCallsEnabled: true }),
+        update: vi.fn().mockResolvedValue(owned),
+      },
+    };
+    const audit = { log: vi.fn().mockResolvedValue(undefined) };
+    const service = buildService({ prisma, audit });
+
+    await service.update({ userId: 'u1', role: UserRole.OWNER }, 'n1', {
+      inboundCallsEnabled: false,
+    });
+
+    expect(prisma.phoneNumber.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          friendlyName: 'Demo',
+          tags: null,
+          active: true,
+          inboundCallsEnabled: false,
+        }),
+      }),
+    );
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'number.inbound_calls_disabled' }),
+    );
+  });
+
+  it('keeps the generic audit action when nothing about incoming calls changed', async () => {
+    const prisma = {
+      phoneNumber: {
+        findUnique: vi.fn().mockResolvedValue(owned),
+        update: vi.fn().mockResolvedValue(owned),
+      },
+    };
+    const audit = { log: vi.fn().mockResolvedValue(undefined) };
+    const service = buildService({ prisma, audit });
+
+    await service.update({ userId: 'u1', role: UserRole.OWNER }, 'n1', { active: true });
+
+    expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'number.updated' }));
   });
 });
 

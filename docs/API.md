@@ -41,23 +41,29 @@ truth shared by the API and the web client.
 
 ## Numbers
 
-| Method | Path                                        | Body / Query                        | Returns                       |
-| ------ | ------------------------------------------- | ----------------------------------- | ----------------------------- |
-| GET    | `/api/phone-number-options/countries`       | —                                   | `CountryOption[]`             |
-| GET    | `/api/numbers/available`                    | `NumberSearchInput` as query string | `AvailableNumberDto[]`        |
-| POST   | `/api/numbers/purchase`                     | `PurchaseNumberInput`               | `PhoneNumberDto`              |
-| GET    | `/api/numbers`                              | —                                   | `PhoneNumberDto[]`            |
-| GET    | `/api/numbers/:numberId`                    | —                                   | `PhoneNumberDto`              |
-| PATCH  | `/api/numbers/:numberId`                    | `{ friendlyName?, tags?, active? }` | `PhoneNumberDto`              |
-| POST   | `/api/numbers/:numberId/sync`               | —                                   | `PhoneNumberDto`              |
-| POST   | `/api/numbers/:numberId/configure-webhooks` | —                                   | `PhoneNumberDto`              |
-| POST   | `/api/numbers/:numberId/release`            | —                                   | `PhoneNumberDto`              |
-| DELETE | `/api/numbers/:numberId`                    | —                                   | `PhoneNumberDto` (deactivate) |
+| Method | Path                                        | Body / Query                                              | Returns                       |
+| ------ | ------------------------------------------- | --------------------------------------------------------- | ----------------------------- |
+| GET    | `/api/phone-number-options/countries`       | —                                                         | `CountryOption[]`             |
+| GET    | `/api/numbers/available`                    | `NumberSearchInput` as query string                       | `AvailableNumberDto[]`        |
+| POST   | `/api/numbers/purchase`                     | `PurchaseNumberInput`                                     | `PhoneNumberDto`              |
+| GET    | `/api/numbers`                              | —                                                         | `PhoneNumberDto[]`            |
+| GET    | `/api/numbers/:numberId`                    | —                                                         | `PhoneNumberDto`              |
+| PATCH  | `/api/numbers/:numberId`                    | `{ friendlyName?, tags?, active?, inboundCallsEnabled? }` | `PhoneNumberDto`              |
+| POST   | `/api/numbers/:numberId/sync`               | —                                                         | `PhoneNumberDto`              |
+| POST   | `/api/numbers/:numberId/configure-webhooks` | —                                                         | `PhoneNumberDto`              |
+| POST   | `/api/numbers/:numberId/release`            | —                                                         | `PhoneNumberDto`              |
+| DELETE | `/api/numbers/:numberId`                    | —                                                         | `PhoneNumberDto` (deactivate) |
 
 `NumberSearchInput` includes `country` (ISO-3166-1 alpha-2), optional
 `areaCode`, `contains`, `inRegion`, `inLocality`, `inPostalCode`, capability
 flags `voiceEnabled`/`smsEnabled`/`mmsEnabled`, `pageSize`, and a discriminator
 `type` of `local | toll_free | mobile`.
+
+`PhoneNumberDto.inboundCallsEnabled` is the Settings toggle for whether the
+number takes incoming calls. `PATCH` it to `false` and the voice webhook answers
+callers with `<Reject reason="busy"/>` before logging anything or ringing a
+device; outbound calls and texts keep working. The change is audited as
+`number.inbound_calls_enabled` / `number.inbound_calls_disabled`.
 
 ## Messages
 

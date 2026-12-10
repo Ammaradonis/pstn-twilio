@@ -21,7 +21,6 @@ import { RedisService } from '../redis/redis.service';
 import { TwilioService } from '../twilio/twilio.service';
 import { VoiceAppCallsService } from '../voice-app/voice-app-calls.service';
 
-import { isInboundCallBlocked } from './inbound-block';
 import { mapTwilioCallStatus } from './voice-status.mapper';
 
 // Deduplication TTL in Redis: 24 hours covers Twilio's longest possible retry
@@ -145,16 +144,21 @@ export class VoiceWebhookService {
       this.logger.warn('Inbound voice webhook missing CallSid or To');
       return rejectTwiml();
     }
-    if (isInboundCallBlocked(to)) {
-      this.logger.log(`Blocked incoming call to ${to} (sid ${callSid})`);
+
+    const phoneNumber = await this.prisma.phoneNumber.findUnique({
+      where: { phoneNumberE164: to },
+    });
+
+    // Incoming calls are a per-number setting. Switched off, the caller gets a
+    // busy signal before anything is logged and before a device rings; the
+    // number still places outbound calls and texts.
+    if (phoneNumber && !phoneNumber.inboundCallsEnabled) {
+      this.logger.log(`Incoming calls are off for ${to}: rejected call ${callSid}`);
       return rejectTwiml();
     }
 
     await this.recordWebhookEvent(`voice:inbound:${callSid}`, 'voice.inbound', callSid, params);
 
-    const phoneNumber = await this.prisma.phoneNumber.findUnique({
-      where: { phoneNumberE164: to },
-    });
     if (!phoneNumber) {
       this.logger.warn(`Inbound call to unknown number ${to} (sid ${callSid})`);
       return rejectTwiml();
@@ -327,8 +331,11 @@ export class VoiceWebhookService {
         ? await this.prisma.call.findUnique({ where: { twilioCallSid: params.ParentCallSid } })
         : null;
     const existing = ownLeg ?? parentRow;
-    // A blocked incoming call was never logged; keep it out of the call history.
-    if (!existing && params.Direction === 'inbound' && isInboundCallBlocked(params.To)) return;
+    // An incoming call to a number with calls switched off was never logged;
+    // keep its status callbacks out of the call history too.
+    if (!existing && params.Direction === 'inbound' && (await this.inboundCallsOff(params.To))) {
+      return;
+    }
     const newStatus = mapTwilioCallStatus(statusRaw);
     const newRank = CALL_STATUS_RANK[newStatus];
     const duration = parseDuration(params.CallDuration ?? params.Duration);
@@ -644,6 +651,20 @@ export class VoiceWebhookService {
       recordingTrack: 'both',
       trim: 'do-not-trim',
     };
+  }
+
+  /**
+   * Whether the dialled number has incoming calls switched off. Only used by the
+   * status callback, which has no call row to read the number from: an unknown
+   * number answers false, so its callbacks keep the behaviour they always had.
+   */
+  private async inboundCallsOff(to: string | undefined): Promise<boolean> {
+    if (!to) return false;
+    const number = await this.prisma.phoneNumber.findUnique({
+      where: { phoneNumberE164: to },
+      select: { inboundCallsEnabled: true },
+    });
+    return number !== null && !number.inboundCallsEnabled;
   }
 
   private async findCallForRecording(params: RecordingStatusParams): Promise<Call | null> {

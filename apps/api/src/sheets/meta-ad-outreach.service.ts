@@ -54,6 +54,8 @@ import {
   normalizeHeader,
   sharesRecipient,
 } from './sheets.util';
+import { POST_HOLD_STEP_MS, withPostParagraph, type PostState } from './social-post';
+import { SocialPostsService } from './social-posts.service';
 
 const SWEEP_MS = 5 * 60_000;
 const KICK_MS = 5_000;
@@ -179,6 +181,7 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
     private readonly gmail: GmailService,
     private readonly timezones: SheetsTimezoneService,
     private readonly cfg: SheetsConfig,
+    private readonly posts: SocialPostsService,
   ) {}
 
   onModuleInit(): void {
@@ -626,7 +629,35 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
         region,
         now,
       });
-      const email = renderMetaEmail(loadMetaSequence()[o.step - 1]!, vars);
+      let email = renderMetaEmail(loadMetaSequence()[o.step - 1]!, vars);
+      // One email of every sequence tells one of the school's own posts (social-post.ts).
+      let mentionsPost = false;
+      if (o.socialPostStep === null) {
+        const rowData = { ...((o.rowData ?? {}) as RowData), ...(row ?? {}) };
+        const post: PostState = await this.posts
+          .stateFor(rowData, o.schoolTitle, o.dueAt, now)
+          .catch((err: unknown) => {
+            this.logger.warn(`Reading the post for "${o.schoolTitle}" failed: ${String(err)}`);
+            return { kind: 'none' };
+          });
+        if (post.kind === 'waiting') {
+          const retryAt = Math.min(post.until.getTime(), now.getTime() + POST_HOLD_STEP_MS);
+          await this.prisma.metaAdOutreach.update({
+            where: { id: o.id },
+            data: {
+              status: 'PENDING',
+              dueAt: inSendWindow(new Date(retryAt), o.timeZone),
+              attempts: o.attempts,
+              error: "Waiting for the Galaxy to read the school's newest post.",
+            },
+          });
+          return;
+        }
+        if (post.kind === 'found') {
+          email = { ...email, body: withPostParagraph(email.body, post.post.paragraph) };
+          mentionsPost = true;
+        }
+      }
       await this.gmail.send(o.userId, o.emailTo!, email.subject, email.body, {
         source: 'meta-ad',
         refId: o.id,
@@ -647,6 +678,7 @@ export class MetaAdOutreachService implements OnModuleInit, OnModuleDestroy {
             : { status: 'SENT', dueAt: null }),
           firstSentAt,
           lastSentAt: sentAt,
+          ...(mentionsPost ? { socialPostStep: o.step } : {}),
           emailsSent: { increment: 1 },
           attempts: 0,
           error: null,

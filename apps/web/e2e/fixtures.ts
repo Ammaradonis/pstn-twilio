@@ -42,6 +42,7 @@ export const sampleNumber = {
   voiceWebhookUrl: 'https://example.test/webhooks/twilio/voice/inbound',
   smsWebhookUrl: 'https://example.test/webhooks/twilio/messaging/inbound',
   statusCallbackUrl: 'https://example.test/webhooks/twilio/voice/status',
+  inboundCallsEnabled: true,
   active: true,
   purchasedAt: new Date('2024-01-02T00:00:00Z').toISOString(),
   updatedAt: new Date('2024-01-02T00:00:00Z').toISOString(),

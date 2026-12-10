@@ -41,12 +41,20 @@ export function formatLocalWeekday(date: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'long' }).format(date);
 }
 
+/** Weekday name in German ("Samstag"), for a zone that reads German. */
+export function formatLocalWeekdayDe(date: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('de-AT', { timeZone, weekday: 'long' }).format(date);
+}
+
 /**
  * Format a moment for the status column with time and weekday:
- * "5:40pm on a Sunday" or "9:29pm on a Friday".
+ * "5:40pm on a Sunday" or "9:29pm on a Friday" — and "17:45 am Samstag" for a
+ * reader in Vienna, because the cell is read by the person who was called.
  */
 export function formatStatusTime(date: Date, timeZone: string): string {
-  return `${formatLocalTime(date, timeZone)} on a ${formatLocalWeekday(date, timeZone)}`;
+  const time = formatLocalTime(date, timeZone);
+  if (HOUR24_ZONES.has(timeZone)) return `${time} am ${formatLocalWeekdayDe(date, timeZone)}`;
+  return `${time} on a ${formatLocalWeekday(date, timeZone)}`;
 }
 
 /**

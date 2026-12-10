@@ -70,12 +70,16 @@ export const GMAIL_READ_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly'
 // Requested so the consent covers Docs while the user is already there; nothing
 // reads a Doc yet, so a connect that declines it still counts as a success.
 export const DOCS_SCOPE = 'https://www.googleapis.com/auth/documents';
+// The CV each outreach email attaches is a Google Doc, and only Drive can hand
+// one out as a PDF. `drive.metadata.readonly` lists files; it cannot read one.
+export const DRIVE_READ_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const OPTIONAL_SCOPES = [GMAIL_READ_SCOPE, DOCS_SCOPE];
 const SCOPES = [
   'openid',
   'email',
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/drive.metadata.readonly',
+  DRIVE_READ_SCOPE,
   'https://www.googleapis.com/auth/gmail.send',
   ...OPTIONAL_SCOPES,
 ];

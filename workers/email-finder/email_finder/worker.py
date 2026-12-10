@@ -47,6 +47,7 @@ from . import nlp
 from .search import BraveSearch
 from .validate import DomainChecker
 from .whatsapp_runner import build_runner as build_whatsapp_runner
+from .posts import build_runner as build_posts_runner
 
 log = logging.getLogger("email_finder.worker")
 IDLE_POLL_SECONDS = 20
@@ -603,6 +604,15 @@ async def run() -> bool:
                  "EMAIL_FINDER_WORKER_TOKEN is not set." if galaxy is not None
                  else "no Galaxy A20e connected (EMAIL_FINDER_GALAXY=1 and adb).")
 
+    # The school's newest social post for its emails (posts.py): every
+    # sequence tells one, so the phone reads it before the email is due.
+    posts_task = None
+    posts_runner = build_posts_runner(galaxy)
+    if posts_runner is not None:
+        posts_task = asyncio.create_task(posts_runner.loop(stop))
+    else:
+        log.info("Social posts loop not started: needs the Galaxy A20e and the worker token.")
+
     backoff = IDLE_POLL_SECONDS
     started_code, rejected_code = IMPORTED_CODE, set()
     restart = False
@@ -663,10 +673,13 @@ async def run() -> bool:
             wa_task.cancel()
         if wa_beat is not None:
             wa_beat.cancel()
+        if posts_task is not None:
+            posts_task.cancel()
         if galaxy is not None:
             await galaxy.stop_ambient()
         await asyncio.gather(beat, forms, tick, *([fb_task] if fb_task else []),
                              *([wa_task] if wa_task else []),
+                             *([posts_task] if posts_task else []),
                              *([wa_beat] if wa_beat else []), return_exceptions=True)
         if fb_remote is not None:
             await fb_remote.close()

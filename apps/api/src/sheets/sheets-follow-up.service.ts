@@ -24,6 +24,7 @@ import {
   nationalDigits,
   sharesRecipient,
 } from './sheets.util';
+import { POST_HOLD_STEP_MS } from './social-post';
 
 /** The finder row researched for this push's lead: same tab, same number (and name, when known). */
 function sameLead(
@@ -251,6 +252,22 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
         });
         return;
       }
+      if (email.postWaitUntil) {
+        // The phone hasn't read the school's newest post yet, and every
+        // sequence tells one: wait for it, a day at most (social-post.ts).
+        await this.prisma.sheetsPushLog.update({
+          where: { id: log.id },
+          data: {
+            emailStatus: 'PENDING',
+            emailDueAt: new Date(
+              Math.min(email.postWaitUntil.getTime(), now.getTime() + POST_HOLD_STEP_MS),
+            ),
+            emailAttempts: log.emailAttempts,
+            emailError: "Waiting for the Galaxy to read the school's newest post.",
+          },
+        });
+        return;
+      }
       // One email for every address (the best in To, the rest in Bcc): they
       // all belong to the same school.
       await this.gmail.send(log.connection.userId, log.emailTo!, email.subject, email.body, {
@@ -271,16 +288,18 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
                 emailSentAt: sentAt,
                 emailAttempts: 0,
                 emailError: null,
+                ...(email.mentionsPost ? { socialPostStep: email.step } : {}),
               }
             : {
                 emailStatus: 'SENT',
                 sequenceStep: email.step,
                 emailSentAt: sentAt,
                 emailError: null,
+                ...(email.mentionsPost ? { socialPostStep: email.step } : {}),
               },
       });
       this.logger.log(
-        `Follow-up "${log.emailTemplate}" email ${email.step}/${SEQUENCE_LENGTH} (${email.region}) sent for push ${log.id}`,
+        `Follow-up "${log.emailTemplate}" email ${email.step}/${SEQUENCE_LENGTH} (${email.region}) sent for push ${log.id}${email.mentionsPost ? " with the school's post" : ''}`,
       );
     } catch (err) {
       const message = (err as Error).message.slice(0, 500);

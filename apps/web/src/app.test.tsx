@@ -187,11 +187,12 @@ describe('App routing by experience', () => {
       status: 'authenticated',
     });
     renderWith('/voice/calls');
-    // The whole app mounts here, so give the redirect and the console a moment
-    // on a machine running the rest of the suite at the same time.
+    // The whole app mounts here, so the session has to survive the boot: the
+    // login page flashing up under load must not be mistaken for the answer.
     expect(
-      await screen.findByRole('heading', { name: /dashboard/i }, { timeout: 5000 }),
+      await screen.findByRole('heading', { name: /dashboard/i }, { timeout: 15_000 }),
     ).toBeInTheDocument();
     expect(screen.queryByText('Voice app')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /sign in/i })).not.toBeInTheDocument();
   }, 20_000);
 });

@@ -397,15 +397,21 @@ function pushLog(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function renderer(sheetsRow: unknown = null, currentRows: unknown[] = []) {
+function renderer(
+  sheetsRow: unknown = null,
+  currentRows: unknown[] = [],
+  postState: unknown = { kind: 'none' },
+) {
   const prisma = { sheetsPushLog: { update: vi.fn().mockResolvedValue({}) } };
+  const posts = { stateFor: vi.fn().mockResolvedValue(postState) };
   const sheets = {
     readLeadRow: vi.fn().mockResolvedValue(sheetsRow),
     currentRows: vi.fn().mockResolvedValue(currentRows),
   };
   const cfg = { conquestSheetId: 'us-sheet', ukSheetId: 'uk-sheet' };
   return {
-    renderer: new FollowUpRenderer(prisma as never, sheets as never, cfg as never),
+    renderer: new FollowUpRenderer(prisma as never, sheets as never, cfg as never, posts as never),
+    posts,
     prisma,
     sheets,
   };
@@ -422,6 +428,50 @@ describe('FollowUpRenderer', () => {
     });
     expect(email!.body).toContain('She googles martial arts school in Amarillo');
     expect(sheets.readLeadRow).not.toHaveBeenCalled();
+  });
+
+  it("tells the school's post in the first email after it is found, once", async () => {
+    const paragraph =
+      'Saw your Instagram post from October 12 about the kids belt test while I was scrolling through martial arts pages the other night. It made me smile.';
+    const found = { kind: 'found', post: { paragraph } };
+    const { renderer: r, posts } = renderer(null, [], found);
+    const email = await r.render(pushLog({ sequenceStep: 2 }) as never, 'u1');
+    expect(email).toMatchObject({ step: 2, mentionsPost: true, postWaitUntil: null });
+    const paragraphs = email!.body.split('\n\n');
+    expect(paragraphs.slice(0, 2)).toEqual([
+      'Hi again,',
+      'Still thinking about that call ringing out.',
+    ]);
+    expect(paragraphs[2]).toBe(paragraph);
+    expect(posts.stateFor).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Guetho Texas BJJ' }),
+      'Guetho Texas BJJ',
+      expect.any(Date),
+      expect.any(Date),
+    );
+
+    const told = renderer(null, [], found);
+    const later = await told.renderer.render(
+      pushLog({ sequenceStep: 3, socialPostStep: 2 }) as never,
+      'u1',
+    );
+    expect(later!.mentionsPost).toBe(false);
+    expect(later!.body).not.toContain(paragraph);
+    expect(told.posts.stateFor).not.toHaveBeenCalled();
+  });
+
+  it('says when the post is still queued for the phone', async () => {
+    const until = new Date('2026-12-11T09:00:00.000Z');
+    const { renderer: r } = renderer(null, [], { kind: 'waiting', until });
+    const email = await r.render(pushLog({ sequenceStep: 2 }) as never, 'u1');
+    expect(email).toMatchObject({ mentionsPost: false, postWaitUntil: until });
+  });
+
+  it('sends without a post when reading it fails', async () => {
+    const { renderer: r, posts } = renderer();
+    posts.stateFor.mockRejectedValueOnce(new Error('db down'));
+    const email = await r.render(pushLog({ sequenceStep: 2 }) as never, 'u1');
+    expect(email).toMatchObject({ step: 2, mentionsPost: false, postWaitUntil: null });
   });
 
   it('takes the opening hours from the sheet as it is now, not the snapshot', async () => {

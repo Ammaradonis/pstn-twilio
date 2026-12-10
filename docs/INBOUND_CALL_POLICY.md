@@ -15,6 +15,28 @@ missed-call test; signed webhook probes do not exercise PSTN billing.
 References: [Twilio Dial](https://www.twilio.com/docs/voice/twiml/dial#answeronbridge),
 [Twilio Reject](https://www.twilio.com/docs/voice/twiml/reject).
 
+## Turning incoming calls on or off
+
+Whether a Twilio number accepts calls is a setting, not a deploy. Settings →
+**Incoming calls** lists every number you own with a switch
+(`PhoneNumberDto.inboundCallsEnabled`, stored on the number's row). On, a call
+rings whatever that number is set up for. Off, the voice webhook answers
+`<Reject reason="busy"/>` before it logs the call, stores a row, rings a device,
+sends a push, or hands the call to the AI agent, and the status callback for that
+call is kept out of the call history too. Outbound calls, texts and the number's
+rental are unaffected, so a number can stay useful for outreach while being
+unreachable.
+
+The switch is checked on every inbound webhook, so it applies to the next call
+that arrives; there is nothing to reconfigure in Twilio. It does not change the
+number's Voice URL, so a number routed to a third party (for example the Vapi
+inbound endpoint) is untouched by the app either way — switch those numbers off
+in the provider that actually answers them.
+
+The 877 demo number starts switched off: that was the old hardcoded block, and
+the migration that adds the column preserves it. Every other number starts on,
+including one purchased after the change.
+
 ## Recording
 
 The Answer page has a separate per-number Record call switch. It defaults off,

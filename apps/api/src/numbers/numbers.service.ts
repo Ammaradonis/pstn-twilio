@@ -36,6 +36,7 @@ interface UpdateNumberInput {
   friendlyName?: string;
   tags?: Record<string, unknown>;
   active?: boolean;
+  inboundCallsEnabled?: boolean;
 }
 
 @Injectable()
@@ -242,17 +243,29 @@ export class NumbersService {
         friendlyName: input.friendlyName ?? row.friendlyName,
         tags: input.tags !== undefined ? (input.tags as never) : (row.tags as never),
         active: input.active ?? row.active,
+        inboundCallsEnabled: input.inboundCallsEnabled ?? row.inboundCallsEnabled,
       },
     });
 
+    // Switching incoming calls is the one change worth its own audit action, so
+    // the log reads "incoming calls off" rather than a generic number update.
+    const inboundChanged =
+      input.inboundCallsEnabled !== undefined &&
+      input.inboundCallsEnabled !== row.inboundCallsEnabled;
+    const action = !inboundChanged
+      ? 'number.updated'
+      : input.inboundCallsEnabled
+        ? 'number.inbound_calls_enabled'
+        : 'number.inbound_calls_disabled';
+
     await this.audit.log({
       userId: actor.userId,
-      action: 'number.updated',
+      action,
       entityType: 'PhoneNumber',
       entityId: id,
       ipAddress: actor.ipAddress,
       userAgent: actor.userAgent,
-      metadata: { changes: input },
+      metadata: { changes: input, phoneNumber: row.phoneNumberE164 },
     });
 
     return mapPhoneNumber(updated);

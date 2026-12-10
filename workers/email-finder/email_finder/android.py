@@ -50,6 +50,7 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from datetime import date as date_t, datetime as datetime_t, timedelta
 from pathlib import Path
 
 from .ambient import (AmbientSettings, Gesture, ReelSession, ambient_settings, hour_bucket,
@@ -134,6 +135,144 @@ class Node:
     def holds(self, x: int, y: int) -> bool:
         left, top, right, bottom = self.bounds
         return left <= x <= right and top <= y <= bottom
+
+
+# ── a school's newest post (posts.py) ───────────────────────────────────────
+#
+# The Instagram app labels every post in a profile's feed with its header,
+# "<handle> posted a photo [in <place>] October 12" (the year only when it is
+# not this one; "3 days ago" for the last week), and its caption as one text
+# view that starts with the handle and ends in "… more" until expanded.
+
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august",
+           "september", "october", "november", "december")
+_HEADER_DATE = re.compile(r"\b(" + "|".join(_MONTHS) + r") (\d{1,2})(?:, (\d{4}))?\s*$", re.I)
+_RELATIVE = re.compile(r"\b(\d+|an?|one) (second|minute|hour|day|week)s? ago\s*$", re.I)
+_POSTED = re.compile(r"\bposted (?:a |an )?([a-z]+)", re.I)
+_MORE_TAIL = re.compile(r"\s*(?:…|\.\.\.?|\.\.…)?\s*more\s*$", re.I)
+
+
+def post_date(text: str, now: datetime_t) -> date_t | None:
+    """The date at the end of a post header, as a calendar date."""
+    today = now.date()
+    m = _HEADER_DATE.search(text)
+    if m:
+        month, day = _MONTHS.index(m[1].lower()) + 1, int(m[2])
+        year = int(m[3]) if m[3] else today.year
+        try:
+            when = date_t(year, month, day)
+        except ValueError:
+            return None
+        if not m[3] and when > today + timedelta(days=1):
+            when = date_t(year - 1, month, day)  # "December 30" read in January
+        return when
+    m = _RELATIVE.search(text)
+    if m:
+        n = 1 if m[1].lower() in {"a", "an", "one"} else int(m[1])
+        unit = m[2].lower()
+        delta = {"second": timedelta(seconds=n), "minute": timedelta(minutes=n),
+                 "hour": timedelta(hours=n), "day": timedelta(days=n),
+                 "week": timedelta(weeks=n)}[unit]
+        return (now - delta).date()
+    if re.search(r"\byesterday\s*$", text, re.I):
+        return today - timedelta(days=1)
+    if re.search(r"\b(?:just now|today)\s*$", text, re.I):
+        return today
+    return None
+
+
+def post_kind(header: str) -> str:
+    m = _POSTED.search(header)
+    kind = (m[1].lower() if m else "post").rstrip("s")
+    return kind if kind in {"photo", "video", "reel", "carousel"} else "post"
+
+
+def caption_text(label: str, handle: str) -> str:
+    """The caption from "<handle> <caption>… more"."""
+    text = label.strip()
+    if text.lower().startswith(handle.lower()):
+        text = text[len(handle):]
+    return _MORE_TAIL.sub("", text).strip()
+
+
+@dataclass
+class FeedPost:
+    header: str
+    kind: str
+    posted_on: date_t
+    caption: str = ""
+    expanded: bool = False
+
+
+def newest_post(posts: list[FeedPost]) -> FeedPost | None:
+    """The newest post with a caption worth quoting, else the newest one.
+    A pinned post sits first in the grid however old it is, so the dates decide."""
+    worded = [p for p in posts if len(p.caption.split()) >= 3]
+    pool = worded or posts
+    if not pool:
+        return None
+    return max(pool, key=lambda p: p.posted_on)  # max keeps the first of equals
+
+
+_FB_SHORT = re.compile(r"^(\d+)\s*(m|min|mins|h|hr|hrs|d|w|wk|y|yr)$", re.I)
+_FB_DATE = re.compile(r"^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? (\d{1,2})"
+                      r"(?:, (\d{4}))?", re.I)
+_FB_FOLLOWERS = re.compile(r"[\d.,]+\s*(?:thousand|million|[KM])?\s*(?:followers|likes)\b", re.I)
+
+
+def fb_post_date(meta: str, now: datetime_t) -> date_t | None:
+    """The date in a Facebook post's meta line, "Pinned•Aug 19, 2022•Shared with: Public"
+    or "14h•Shared with: Public"."""
+    today = now.date()
+    for token in (t.strip() for t in meta.split("\u2022")):
+        token = re.sub(r"^pinned post\s*pinned$", "", token, flags=re.I).strip()
+        m = _FB_SHORT.match(token)
+        if m:
+            n, unit = int(m[1]), m[2].lower()[0]
+            if unit == "y":
+                return None  # "1y": too vague to write a date
+            delta = {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n),
+                     "w": timedelta(weeks=n)}[unit]
+            return (now - delta).date()
+        if re.match(r"^yesterday\b", token, re.I):
+            return today - timedelta(days=1)
+        if re.match(r"^(?:just now|today)\b", token, re.I):
+            return today
+        m = _FB_DATE.match(token)
+        if m:
+            month = _MONTHS.index(next(x for x in _MONTHS if x.startswith(m[1].lower()[:3]))) + 1
+            year = int(m[3]) if m[3] else today.year
+            try:
+                when = date_t(year, month, int(m[2]))
+            except ValueError:
+                return None
+            if not m[3] and when > today + timedelta(days=1):
+                when = date_t(year - 1, month, int(m[2]))
+            return when
+    return None
+
+
+def fb_page_name(nodes: list[Node]) -> str | None:
+    """The page's name, read from its header: the button just above "1.5K followers".
+    None when the page did not open (the app falls back to the News Feed)."""
+    followers = next((n for n in nodes if _FB_FOLLOWERS.fullmatch(n.label.strip())), None)
+    if followers is None:
+        return None
+    above = [n for n in nodes if n.clickable and n.label and n.bounds[3] <= followers.bounds[1] + 4
+             and n.label.lower() not in {"cover photo", "profile picture", "back", "search"}]
+    if not above:
+        return None
+    return max(above, key=lambda n: n.bounds[3]).label.strip()
+
+
+@dataclass
+class PostsLookup:
+    """What the phone showed of one profile's newest posts."""
+    post: FeedPost | None = None
+    seen: int = 0
+    blocked: str | None = None
+    missing: bool = False
+    note: str = ""
 
 
 @dataclass
@@ -836,6 +975,236 @@ class Galaxy:
             emails, result.phones = await self._open_contact(contact)
             for email in emails:
                 result.emails[email] = "contact"
+        return result
+
+    async def instagram_posts(self, handle: str, return_to: str | None = None,
+                              max_posts: int = 4) -> PostsLookup:
+        """The newest of a profile's first posts, read in the Instagram app."""
+        if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", handle):
+            return PostsLookup(blocked="invalid Instagram handle")
+        leave = return_to or ("reels" if self.ambient_running else "home")
+        self._wanted += 1
+        try:
+            async with self._lock:
+                if not await self._hold_phone():
+                    return PostsLookup(blocked="busy (another process is using the phone)")
+                try:
+                    why = await self._turn("instagram")
+                    if why:
+                        return PostsLookup(blocked=why)
+                    try:
+                        log.info("%s Instagram: reading the newest posts of @%s", DEVICE_NAME, handle)
+                        found = await self._instagram_posts(handle, max_posts)
+                        log.info("%s Instagram @%s posts: %s", DEVICE_NAME, handle,
+                                 found.blocked or ("profile missing" if found.missing else
+                                 f"{found.seen} read; newest {found.post.posted_on} "
+                                 f"({len(found.post.caption)} caption chars)" if found.post else
+                                 found.note or "none readable"))
+                        return found
+                    except PhoneUnavailable as err:
+                        log.info("%s: %s", DEVICE_NAME, err)
+                        return PostsLookup(blocked="the phone stopped answering")
+                    finally:
+                        await self._leave(leave)
+                finally:
+                    self._release_phone()
+        finally:
+            self._wanted -= 1
+
+    async def _instagram_posts(self, handle: str, max_posts: int) -> PostsLookup:
+        result = PostsLookup()
+        for visit in range(2):
+            stop = await self._stopped("instagram")
+            if stop:
+                result.blocked = stop
+                return result
+            await self._input(f"am start -a android.intent.action.VIEW -d https://www.instagram.com/{handle}/ -p {INSTAGRAM}")
+            nodes = await self._until_profile_shown(handle)
+            if user_not_found(nodes):
+                result.missing = True
+                return result
+            if instagram_profile_shown(nodes, handle):
+                break
+            await asyncio.sleep(2)
+        else:
+            result.blocked = "requested Instagram profile did not open"
+            return result
+        await asyncio.sleep(SETTLE_S)
+        width, height = await self._geometry()
+        tiles: list[Node] = []
+        for _ in range(3):
+            nodes = [n for n in await self._screen() if n.package == INSTAGRAM]
+            if any("this account is private" in n.label.lower() for n in nodes):
+                result.note = "the account is private"
+                return result
+            tiles = [n for n in nodes if n.clickable and " at row " in n.label.lower()]
+            if tiles:
+                break
+            await self._input(f"input swipe {width // 2} {int(height * 0.75)} {width // 2} {int(height * 0.35)} 400")
+            await asyncio.sleep(1.5)
+        if not tiles:
+            result.note = "no posts on the profile"
+            return result
+        # A Reel tile opens the Reels viewer, which shows no date: start the
+        # feed at the first photo or carousel instead.
+        tiles.sort(key=lambda n: (n.bounds[1], n.bounds[0]))
+        start = next((t for t in tiles if not t.label.lower().startswith("reel")), tiles[0])
+        await self._tap(start)
+        await asyncio.sleep(2.5)
+        now = datetime_t.now()
+        posts: dict[str, FeedPost] = {}
+        last: FeedPost | None = None
+        previous: set[str] = set()
+        for _ in range(10):
+            stop = await self._stopped("instagram")
+            if stop:
+                result.blocked = stop
+                return result
+            nodes = [n for n in await self._screen() if n.package == INSTAGRAM]
+            labels = {f"{n.rid}|{n.label}|{n.bounds}" for n in nodes}
+            expanded = False
+            for n in sorted(nodes, key=lambda n: n.bounds[1]):
+                if n.rid.endswith("row_feed_profile_header") and n.label:
+                    when = post_date(n.label, now)
+                    if when is None:
+                        continue
+                    if n.label not in posts:
+                        if len(posts) >= max_posts:
+                            break
+                        posts[n.label] = FeedPost(n.label, post_kind(n.label), when)
+                    last = posts[n.label]
+                elif (last is not None and n.cls.endswith("IgTextLayoutView")
+                      and n.label.lower().startswith(handle.lower() + " ")):
+                    text = caption_text(n.label, handle)
+                    if len(text) > len(last.caption):
+                        last.caption = text
+                    if not last.expanded and _MORE_TAIL.search(n.label):
+                        last.expanded = True
+                        more = next((b for b in nodes if b.clickable and b.label.lower() == "more"
+                                     and n.bounds[1] - 5 <= b.bounds[1] <= n.bounds[3] + 5), None)
+                        if more is not None:
+                            await self._tap(more)
+                            await asyncio.sleep(1.2)
+                            expanded = True
+                            break
+            if expanded:
+                continue
+            if len(posts) >= max_posts or labels == previous:
+                break
+            previous = labels
+            await self._input(f"input swipe {width // 2} {int(height * 0.8)} {width // 2} {int(height * 0.3)} 500")
+            await asyncio.sleep(1.5)
+        result.seen = len(posts)
+        result.post = newest_post(list(posts.values()))
+        if result.post is None:
+            result.note = "no post date could be read"
+        await self._key("KEYCODE_BACK")  # the feed, back to the profile
+        return result
+
+    async def facebook_posts(self, url: str, return_to: str | None = None,
+                             max_posts: int = 4) -> PostsLookup:
+        """The newest of a Facebook page's first posts, read in the Facebook app."""
+        leave = return_to or ("reels" if self.ambient_running else "home")
+        self._wanted += 1
+        try:
+            async with self._lock:
+                if not await self._hold_phone():
+                    return PostsLookup(blocked="busy (another process is using the phone)")
+                try:
+                    why = await self._turn("facebook")
+                    if why:
+                        return PostsLookup(blocked=why)
+                    try:
+                        log.info("%s Facebook: reading the newest posts of %s", DEVICE_NAME, url)
+                        found = await self._facebook_posts(url, max_posts)
+                        log.info("%s Facebook %s posts: %s", DEVICE_NAME, url,
+                                 found.blocked or (f"{found.seen} read; newest {found.post.posted_on} "
+                                 f"({len(found.post.caption)} caption chars)" if found.post else
+                                 found.note or "none readable"))
+                        return found
+                    except PhoneUnavailable as err:
+                        log.info("%s: %s", DEVICE_NAME, err)
+                        return PostsLookup(blocked="the phone stopped answering")
+                    finally:
+                        await self._leave("home" if leave == "reels" else leave)
+                finally:
+                    self._release_phone()
+        finally:
+            self._wanted -= 1
+
+    async def _facebook_posts(self, url: str, max_posts: int) -> PostsLookup:
+        result = PostsLookup()
+        if not re.fullmatch(r"https://www\.facebook\.com/[A-Za-z0-9.\-/?=_]+", url):
+            result.blocked = "invalid Facebook page URL"
+            return result
+        # The app takes no https link directly ("No activity found"); fb://facewebmodal does.
+        await self._shell(f"am start -a android.intent.action.VIEW -d 'fb://facewebmodal/f?href={url}'")
+        page = None
+        for _ in range(LOAD_S):
+            await asyncio.sleep(1)
+            stop = await self._stopped("facebook")
+            if stop:
+                result.blocked = stop
+                return result
+            page = fb_page_name([n for n in await self._screen() if n.package == FACEBOOK])
+            if page:
+                break
+        if not page:
+            result.note = "the Facebook page did not open"
+            return result
+        width, height = await self._geometry()
+        now = datetime_t.now()
+        posts: dict[str, FeedPost] = {}
+        author: str | None = None
+        last: FeedPost | None = None
+        previous: set[str] = set()
+        for _ in range(12):
+            nodes = [n for n in await self._screen() if n.package == FACEBOOK]
+            labels = {f"{n.label}|{n.bounds}" for n in nodes}
+            expanded = False
+            for n in sorted(nodes, key=lambda n: n.bounds[1]):
+                label = n.label.strip()
+                if label.endswith(" profile picture"):
+                    author, last = label[: -len(" profile picture")].strip(), None
+                elif "\u2022" in label and "shared with" in label.lower():
+                    if author != page or re.match(r"^ad\b", label, re.I):
+                        last = None
+                        continue
+                    when = fb_post_date(label, now)
+                    if when is None:
+                        continue
+                    key = f"{label}|{when}"
+                    if key not in posts:
+                        if len(posts) >= max_posts:
+                            break
+                        posts[key] = FeedPost(key, "post", when)
+                    last = posts[key]
+                elif (last is not None and n.clickable and n.cls.endswith("ViewGroup")
+                      and len(label) >= 12 and not label.lower().startswith("shared link")
+                      and n.bounds[2] - n.bounds[0] > width // 2):
+                    text = _MORE_TAIL.sub("", re.sub(r"\u2026\s*mor$", "", label)).strip()
+                    if len(text) > len(last.caption):
+                        last.caption = text
+                    if not last.expanded and re.search(r"\u2026\s*mor(?:e)?$", label):
+                        last.expanded = True
+                        more = next((b for b in nodes if b.clickable and b.label.lower() == "more"
+                                     and n.bounds[1] - 5 <= b.bounds[1] <= n.bounds[3] + 5), None)
+                        if more is not None:
+                            await self._tap(more)
+                            await asyncio.sleep(1.2)
+                            expanded = True
+                            break
+            if expanded:
+                continue
+            if len(posts) >= max_posts or labels == previous:
+                break
+            previous = labels
+            await self._input(f"input swipe {width // 2} {int(height * 0.8)} {width // 2} {int(height * 0.3)} 500")
+            await asyncio.sleep(1.8)
+        result.seen = len(posts)
+        result.post = newest_post(list(posts.values()))
+        if result.post is None:
+            result.note = "no post on the page could be read"
         return result
 
     async def _open_contact(self, button: Node) -> tuple[list[str], list[str]]:

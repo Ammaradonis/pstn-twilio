@@ -21,6 +21,8 @@ import {
   SheetsController,
 } from './sheets.controller';
 import { SheetsService } from './sheets.service';
+import { SocialPostsWorkerController } from './social-posts.controller';
+import { SocialPostsService } from './social-posts.service';
 import { WhatsAppController, WhatsAppWorkerController } from './whatsapp.controller';
 import { WhatsAppService } from './whatsapp.service';
 
@@ -37,6 +39,7 @@ import { WhatsAppService } from './whatsapp.service';
     MetaAdsWorkerController,
     WhatsAppController,
     WhatsAppWorkerController,
+    SocialPostsWorkerController,
   ],
   providers: [
     SheetsConfig,
@@ -44,6 +47,7 @@ import { WhatsAppService } from './whatsapp.service';
     SheetsTimezoneService,
     EmailSuppressionService,
     GmailService,
+    SocialPostsService,
     FollowUpRenderer,
     SheetsFollowUpService,
     EmailFinderService,

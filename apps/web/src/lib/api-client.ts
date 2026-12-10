@@ -314,8 +314,10 @@ export const api = {
       request<PhoneNumberDto>('/numbers/purchase', { method: 'POST', body: input }),
     list: () => request<PhoneNumberDto[]>('/numbers'),
     get: (id: string) => request<PhoneNumberDto>(`/numbers/${id}`),
-    update: (id: string, input: { friendlyName?: string; active?: boolean }) =>
-      request<PhoneNumberDto>(`/numbers/${id}`, { method: 'PATCH', body: input }),
+    update: (
+      id: string,
+      input: { friendlyName?: string; active?: boolean; inboundCallsEnabled?: boolean },
+    ) => request<PhoneNumberDto>(`/numbers/${id}`, { method: 'PATCH', body: input }),
     configureWebhooks: (id: string) =>
       request<PhoneNumberDto>(`/numbers/${id}/configure-webhooks`, { method: 'POST' }),
     sync: (id: string) => request<PhoneNumberDto>(`/numbers/${id}/sync`, { method: 'POST' }),

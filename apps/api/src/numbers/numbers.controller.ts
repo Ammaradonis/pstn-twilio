@@ -27,6 +27,7 @@ const updateNumberSchema = z.object({
   friendlyName: z.string().min(1).max(64).optional(),
   tags: z.record(z.unknown()).optional(),
   active: z.boolean().optional(),
+  inboundCallsEnabled: z.boolean().optional(),
 });
 
 type ActorRequest = Request & {

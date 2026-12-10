@@ -137,7 +137,7 @@ describe('addresses and time zones', () => {
     // Midnight is 00:00, never 24:00.
     expect(formatLocalTime(new Date('2026-12-01T23:05:00Z'), 'Europe/Vienna')).toBe('00:05');
     expect(formatStatusTime(new Date('2026-10-24T15:45:00Z'), 'Europe/Vienna')).toBe(
-      '17:45 on a Saturday',
+      '17:45 am Samstag',
     );
     // The US and UK keep the shape their readers expect.
     expect(formatLocalTime(new Date('2026-10-24T16:45:00Z'), 'Europe/London')).toBe('5:45pm');

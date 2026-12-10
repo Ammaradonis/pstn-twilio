@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 
 import { AiCallingSettings } from '../components/ai-calling-settings';
+import { InboundCallsSettings } from '../components/inbound-calls-settings';
 import { useAuthStore } from '../lib/auth-store';
 import { formatDate } from '../lib/format';
 
@@ -66,6 +67,7 @@ export function Settings() {
         </div>
 
         <AiCallingSettings />
+        <InboundCallsSettings />
       </div>
     </section>
   );

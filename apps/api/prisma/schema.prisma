@@ -197,6 +197,10 @@ model PhoneNumber {
   statusCallbackUrl             String?                     @map("status_callback_url")
   friendlyName                  String?                     @map("friendly_name")
   tags                          Json?
+  // Incoming calls to this number are accepted. Off gives the caller a busy
+  // signal and the call is rejected before it is logged or rings anything.
+  // Outbound calls and texts to and from the number are unaffected.
+  inboundCallsEnabled           Boolean                     @default(true) @map("inbound_calls_enabled")
   active                        Boolean                     @default(true)
   purchasedAt                   DateTime                    @default(now()) @map("purchased_at")
   releasedAt                    DateTime?                   @map("released_at")
@@ -531,6 +535,8 @@ model SheetsPushLog {
   emailSentAt     DateTime? @map("email_sent_at")
   contactFormUrl  String?   @map("contact_form_url")
   formLeaseToken  String?   @map("form_lease_token")
+  // Which email of the sequence told the school's social post (social-post.ts); null until one has.
+  socialPostStep  Int?      @map("social_post_step")
   callEndedAt     DateTime  @map("call_ended_at")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
@@ -707,36 +713,38 @@ model MetaAdEvidence {
 // as soon as the evidence arrives, whether or not the school was called or
 // emailed before. Sent by MetaAdOutreachService on its own schedule.
 model MetaAdOutreach {
-  id            String    @id @default(uuid())
-  userId        String    @map("user_id")
-  spreadsheetId String    @map("spreadsheet_id")
-  sheetId       Int       @map("sheet_id")
-  sheetTitle    String    @map("sheet_title")
-  schoolTitle   String    @map("school_title")
+  id             String    @id @default(uuid())
+  userId         String    @map("user_id")
+  spreadsheetId  String    @map("spreadsheet_id")
+  sheetId        Int       @map("sheet_id")
+  sheetTitle     String    @map("sheet_title")
+  schoolTitle    String    @map("school_title")
   // schoolKey(title, facebookUrl) as the filter uses it: one sequence per school per tab.
-  schoolKey     String    @map("school_key")
+  schoolKey      String    @map("school_key")
   // WAITING_EMAIL | PENDING | SENDING | SENT | REPLIED | FAILED | SKIPPED | BOUNCED
-  status        String    @default("WAITING_EMAIL")
-  emailTo       String?   @map("email_to")
+  status         String    @default("WAITING_EMAIL")
+  emailTo        String?   @map("email_to")
   // The school's sheet row by normalized header, read when the sequence was planned.
-  rowData       Json?     @map("row_data")
+  rowData        Json?     @map("row_data")
   // The ad the emails talk about (see meta-ad-sequence.ts AdFacts).
-  ad            Json
+  ad             Json
   // What the school publishes about itself, from the finder's profile pass.
-  profile       Json?
-  timeZone      String    @map("time_zone")
+  profile        Json?
+  timeZone       String    @map("time_zone")
   // Which of the 6 emails goes out next (1-based).
-  step          Int       @default(1)
-  dueAt         DateTime? @map("due_at")
-  firstSentAt   DateTime? @map("first_sent_at")
-  lastSentAt    DateTime? @map("last_sent_at")
-  emailsSent    Int       @default(0) @map("emails_sent")
-  attempts      Int       @default(0)
-  error         String?
+  step           Int       @default(1)
+  dueAt          DateTime? @map("due_at")
+  firstSentAt    DateTime? @map("first_sent_at")
+  lastSentAt     DateTime? @map("last_sent_at")
+  emailsSent     Int       @default(0) @map("emails_sent")
+  attempts       Int       @default(0)
+  error          String?
   // Next look for an address while WAITING_EMAIL.
-  checkAt       DateTime? @map("check_at")
-  createdAt     DateTime  @default(now()) @map("created_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
+  checkAt        DateTime? @map("check_at")
+  // Which email told the school's social post (social-post.ts); null until one has.
+  socialPostStep Int?      @map("social_post_step")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1992,4 +2000,34 @@ model SignalwireComponentStatus {
   updatedAt  DateTime @updatedAt @map("updated_at")
 
   @@map("signalwire_component_status")
+}
+
+// The newest post on a school's Instagram or Facebook, read on the Galaxy A20e
+// and told as a short story in one email of every sequence (social-post.ts).
+// One row per profile, so a school called twice is looked up once.
+model SocialPost {
+  id          String    @id @default(uuid())
+  // socialLookupFor(): the Instagram profile, the Facebook page, or the website to find them on.
+  lookupKey   String    @unique @map("lookup_key")
+  // instagram | facebook | web
+  platform    String
+  schoolTitle String?   @map("school_title")
+  // The school's website: where the worker finds the Instagram a Facebook-only row lacks.
+  website     String?
+  // PENDING (queued for the phone) | FOUND | NONE
+  status      String    @default("PENDING")
+  post        Json?
+  reason      String?
+  // When it (last) joined the queue: emails wait for it at most a day from here.
+  queuedAt    DateTime  @default(now()) @map("queued_at")
+  // The earliest email waiting for it, for the queue's order.
+  needBy      DateTime? @map("need_by")
+  leaseUntil  DateTime? @map("lease_until")
+  attempts    Int       @default(0)
+  checkedAt   DateTime? @map("checked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, needBy], map: "social_posts_queue_idx")
+  @@map("social_posts")
 }

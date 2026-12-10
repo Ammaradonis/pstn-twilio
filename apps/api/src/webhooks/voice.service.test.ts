@@ -88,18 +88,78 @@ describe('VoiceWebhookService.handleInbound', () => {
     expect(xml).toContain('<Response><Reject reason="busy"/></Response>');
   });
 
-  it('turns away every incoming call to the blocked 877 number without logging or ringing', async () => {
-    const { service, prisma, realtime } = buildService();
+  it('turns away an incoming call to a number with incoming calls off, without logging or ringing', async () => {
+    const prisma = {
+      webhookEvent: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({}),
+      },
+      phoneNumber: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'pn877',
+          phoneNumberE164: '+18776524532',
+          userId: 'u1',
+          active: true,
+          capabilitiesVoice: true,
+          inboundCallsEnabled: false,
+        }),
+      },
+      call: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    };
+    const { service, realtime } = buildService({ prisma });
     const xml = await service.handleInbound({
       CallSid: 'CA877',
       From: '+15551111111',
       To: '+18776524532',
     });
     expect(xml).toContain('<Response><Reject reason="busy"/></Response>');
+    // Switched off is not the same as unknown: nothing is written, nothing rings.
     expect(prisma.webhookEvent.create).not.toHaveBeenCalled();
-    expect(prisma.phoneNumber.findUnique).not.toHaveBeenCalled();
     expect(prisma.call.create).not.toHaveBeenCalled();
     expect(realtime.callInboundRinging).not.toHaveBeenCalled();
+  });
+
+  it('answers the same number once incoming calls are switched back on', async () => {
+    const prisma = {
+      webhookEvent: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({}),
+      },
+      phoneNumber: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'pn877',
+          phoneNumberE164: '+18776524532',
+          userId: 'u1',
+          active: true,
+          capabilitiesVoice: true,
+          inboundCallsEnabled: true,
+        }),
+      },
+      call: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({
+          id: 'c1',
+          phoneNumberId: 'pn877',
+          twilioCallSid: 'CA877',
+          direction: CallDirection.INBOUND,
+          fromE164: '+15551111111',
+          toE164: '+18776524532',
+          status: CallStatus.RINGING,
+          createdAt: new Date('2026-12-11T00:00:00Z'),
+        }),
+        update: vi.fn(),
+      },
+    };
+    const { service, realtime } = buildService({ prisma });
+    const xml = await service.handleInbound({
+      CallSid: 'CA877',
+      From: '+15551111111',
+      To: '+18776524532',
+    });
+    expect(xml).toContain('<Dial');
+    expect(xml).toContain('<Identity>user_u1</Identity>');
+    expect(prisma.call.create).toHaveBeenCalled();
+    expect(realtime.callInboundRinging).toHaveBeenCalled();
   });
 
   it('returns hangup TwiML for unknown destination number', async () => {
@@ -128,6 +188,7 @@ describe('VoiceWebhookService.handleInbound', () => {
       userId: 'u1',
       active: true,
       capabilitiesVoice: true,
+      inboundCallsEnabled: true,
     };
     const created = {
       id: 'c1',
@@ -229,8 +290,8 @@ describe('VoiceWebhookService.handleInbound', () => {
   });
 
   it.each([
-    { active: false, userId: 'u1' },
-    { active: true, userId: null },
+    { active: false, userId: 'u1', inboundCallsEnabled: true },
+    { active: true, userId: null, inboundCallsEnabled: true },
   ])('rejects unavailable numbers without answering: %o', async (number) => {
     const { service, prisma } = buildService();
     prisma.phoneNumber.findUnique.mockResolvedValue(number);
@@ -275,6 +336,7 @@ describe('agent fallback on the AI caller line', () => {
     userId: 'u1',
     active: true,
     capabilitiesVoice: true,
+    inboundCallsEnabled: true,
   };
 
   function buildForInbound() {
@@ -809,8 +871,9 @@ describe('VoiceWebhookService.handleStatus', () => {
     expect(prisma.webhookEvent.create).not.toHaveBeenCalled();
   });
 
-  it('keeps status callbacks of blocked incoming calls out of the call history', async () => {
+  it('keeps status callbacks of incoming calls switched off out of the call history', async () => {
     const { service, prisma, realtime } = buildService();
+    prisma.phoneNumber.findUnique.mockResolvedValue({ inboundCallsEnabled: false });
     await service.handleStatus({
       CallSid: 'CA877',
       CallStatus: 'busy',
@@ -821,6 +884,30 @@ describe('VoiceWebhookService.handleStatus', () => {
     expect(prisma.call.create).not.toHaveBeenCalled();
     expect(prisma.call.update).not.toHaveBeenCalled();
     expect(realtime.callStatusUpdated).not.toHaveBeenCalled();
+  });
+
+  it('still logs incoming calls to a number with calls switched on', async () => {
+    const { service, prisma } = buildService();
+    prisma.phoneNumber.findUnique.mockResolvedValue({ inboundCallsEnabled: true });
+    prisma.call.create.mockResolvedValue({
+      id: 'c1',
+      phoneNumberId: 'pn877',
+      twilioCallSid: 'CA877',
+      direction: CallDirection.INBOUND,
+      fromE164: '+15551111111',
+      toE164: '+18776524532',
+      status: CallStatus.COMPLETED,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await service.handleStatus({
+      CallSid: 'CA877',
+      CallStatus: 'completed',
+      Direction: 'inbound',
+      From: '+15551111111',
+      To: '+18776524532',
+    });
+    expect(prisma.call.create).toHaveBeenCalled();
   });
 
   it('still logs calls placed from the 877 number', async () => {
@@ -1459,6 +1546,7 @@ describe('VoiceWebhookService.handleInbound for voice app users', () => {
       userId: 'u1',
       active: true,
       capabilitiesVoice: true,
+      inboundCallsEnabled: true,
       tags: null,
     };
     const call = {

@@ -78,6 +78,7 @@ export function mapPhoneNumber(row: PhoneNumber): PhoneNumberDto {
     voiceWebhookUrl: row.voiceWebhookUrl,
     smsWebhookUrl: row.smsWebhookUrl,
     statusCallbackUrl: row.statusCallbackUrl,
+    inboundCallsEnabled: row.inboundCallsEnabled,
     active: row.active,
     purchasedAt: row.purchasedAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

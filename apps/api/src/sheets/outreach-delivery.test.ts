@@ -450,6 +450,7 @@ describe('Meta-ad sequence recipients', () => {
         gmail as never,
         {} as never,
         cfg as never,
+        { stateFor: vi.fn().mockResolvedValue({ kind: 'none' }) } as never,
       ),
       prisma,
       gmail,

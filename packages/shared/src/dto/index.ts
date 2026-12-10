@@ -48,6 +48,9 @@ export interface PhoneNumberDto {
   voiceWebhookUrl: string | null;
   smsWebhookUrl: string | null;
   statusCallbackUrl: string | null;
+  // Whether incoming calls to this number are accepted. Off rejects the caller
+  // with a busy signal; outbound calls and texts are unaffected.
+  inboundCallsEnabled: boolean;
   active: boolean;
   purchasedAt: string;
   updatedAt: string;
