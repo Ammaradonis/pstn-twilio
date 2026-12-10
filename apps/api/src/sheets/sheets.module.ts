@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { ContactFormService } from './contact-form.service';
+import { CvService } from './cv.service';
 import { EmailFinderService } from './email-finder.service';
 import { EmailSuppressionService } from './email-suppression.service';
 import { FbGroupsController, FbGroupsWorkerController } from './fb-groups.controller';
@@ -44,6 +45,7 @@ import { WhatsAppService } from './whatsapp.service';
   providers: [
     SheetsConfig,
     SheetsService,
+    CvService,
     SheetsTimezoneService,
     EmailSuppressionService,
     GmailService,

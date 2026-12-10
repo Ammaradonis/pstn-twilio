@@ -79,9 +79,10 @@ export class GmailService {
     subject: string,
     body: string,
     log?: { source: SendSource; refId?: string; step?: number },
+    attachment?: MailAttachment,
   ): Promise<string> {
     // Validates the list (one address per part, nothing else in the header).
-    encodeMessage(to, subject, body);
+    encodeMessage(to, subject, body, attachment);
     const all = extractEmails(to);
     const bounced = await this.bouncedOf(userId, all);
     const recipients = withoutAddresses(all, bounced);
@@ -95,7 +96,9 @@ export class GmailService {
     const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ raw: encodeMessage(recipients.join(', '), subject, body) }),
+      body: JSON.stringify({
+        raw: encodeMessage(recipients.join(', '), subject, body, attachment),
+      }),
     });
     const json = (await res.json().catch(() => ({}))) as {
       id?: string;
@@ -268,7 +271,16 @@ function retryAfterFrom(message: string): number | null {
 // one address, so nothing else can ride along in the header. The first is the
 // To address and the rest go as Bcc (Gmail delivers to them and removes the
 // header from what they receive).
-export function encodeMessage(to: string, subject: string, body: string): string {
+//
+// With an attachment the message becomes multipart/mixed: the text as the first
+// part, the file as the second, both base64. Without one the shape is exactly
+// what it always was, because every existing sequence sends that.
+export function encodeMessage(
+  to: string,
+  subject: string,
+  body: string,
+  attachment?: MailAttachment,
+): string {
   if (/[\r\n]/.test(to)) throw new Error('Invalid recipient.');
   const parts = to
     .split(',')
@@ -282,15 +294,58 @@ export function encodeMessage(to: string, subject: string, body: string): string
   ) {
     throw new Error('Invalid recipient.');
   }
-  const message = [
+  const headers = [
     `To: ${recipients[0]}`,
     ...(recipients.length > 1 ? [`Bcc: ${recipients.slice(1).join(', ')}`] : []),
     `Subject: =?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`,
     'MIME-Version: 1.0',
+  ];
+  const message = attachment
+    ? [...headers, ...multipart(attachment, body)]
+    : [
+        ...headers,
+        'Content-Type: text/plain; charset=utf-8',
+        'Content-Transfer-Encoding: base64',
+        '',
+        Buffer.from(body, 'utf8').toString('base64'),
+      ];
+  return Buffer.from(message.join('\r\n')).toString('base64url');
+}
+
+/** The file a job-application email carries: the PDF of the operator's CV. */
+export interface MailAttachment {
+  filename: string;
+  mimeType: string;
+  content: Buffer;
+}
+
+const BOUNDARY = 'bestsoftphone-mixed-part';
+
+/** The headers and both body parts of a multipart/mixed message. */
+function multipart(attachment: MailAttachment, body: string): string[] {
+  const name = attachment.filename.replace(/["\r\n]/g, '');
+  // RFC 5987 so an umlaut in the name survives; the plain name is the fallback.
+  const encoded = encodeURIComponent(attachment.filename);
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_');
+  return [
+    `Content-Type: multipart/mixed; boundary="${BOUNDARY}"`,
+    '',
+    `--${BOUNDARY}`,
     'Content-Type: text/plain; charset=utf-8',
     'Content-Transfer-Encoding: base64',
     '',
-    Buffer.from(body, 'utf8').toString('base64'),
-  ].join('\r\n');
-  return Buffer.from(message).toString('base64url');
+    wrap76(Buffer.from(body, 'utf8').toString('base64')),
+    `--${BOUNDARY}`,
+    `Content-Type: ${attachment.mimeType}; name="${ascii}"`,
+    'Content-Transfer-Encoding: base64',
+    `Content-Disposition: attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`,
+    '',
+    wrap76(attachment.content.toString('base64')),
+    `--${BOUNDARY}--`,
+  ];
+}
+
+/** RFC 2045 asks for at most 76 characters per base64 line. */
+function wrap76(base64: string): string {
+  return base64.replace(/(.{76})/g, '$1\r\n');
 }
