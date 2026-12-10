@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 
 import {
   hasSequence,
+  isJobSequence,
   loadSequence,
   renderSequenceEmail,
   sequenceLength,
@@ -34,6 +35,21 @@ export interface RenderedFollowUp {
   /** The post is still queued for the phone: the sweep holds the email until then at most. */
   postWaitUntil: Date | null;
 }
+
+/**
+ * How long an email may wait for the lead's social post before it leaves without
+ * it, counted from the push.
+ *
+ * The post is meant to be told in one email of the sequence, not to gate the
+ * sequence. The phone that reads the profiles works through a queue hours deep,
+ * so a 24-hour hold (what this used to do) meant nothing left at all: on
+ * 2026-12-10 every pending email in the system was frozen behind it, and the
+ * three-email job application — which has to leave while the vacancy is open —
+ * never sent one. Fifteen minutes still lets a post the phone has already read
+ * make the first email; after that the email goes, and the post lands in the
+ * next email of the sequence whenever it arrives.
+ */
+const POST_SEND_CAP_MS = 15 * 60_000;
 
 @Injectable()
 export class FollowUpRenderer {
@@ -71,12 +87,31 @@ export class FollowUpRenderer {
         return { ...rendered, body, step, region, mentionsPost: true, postWaitUntil: null };
       }
       if (rendered) {
-        const postWaitUntil = post.kind === 'waiting' ? post.until : null;
-        return { ...rendered, step, region, mentionsPost: false, postWaitUntil };
+        return {
+          ...rendered,
+          step,
+          region,
+          mentionsPost: false,
+          postWaitUntil: this.holdFor(post, key, log),
+        };
       }
       this.logger.warn(`Skipping email ${step} of "${key}" for push ${log.id}: missing lead data.`);
     }
     return null;
+  }
+
+  /**
+   * Whether this email waits for the social post, and until when.
+   *
+   * A job application never waits: it is an application for a vacancy, and the
+   * post belongs in email 2 or 3 whenever the phone gets to it. Any other
+   * sequence waits no longer than POST_SEND_CAP_MS after the push.
+   */
+  private holdFor(post: PostState, key: string, log: SheetsPushLog): Date | null {
+    if (post.kind !== 'waiting' || isJobSequence(key)) return null;
+    const cap = (log.createdAt?.getTime() ?? Date.now()) + POST_SEND_CAP_MS;
+    const until = Math.min(post.until.getTime(), cap);
+    return until > Date.now() ? new Date(until) : null;
   }
 
   private async postState(log: SheetsPushLog, row: RowData): Promise<PostState> {

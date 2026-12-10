@@ -467,11 +467,38 @@ describe('FollowUpRenderer', () => {
     expect(told.posts.stateFor).not.toHaveBeenCalled();
   });
 
-  it('says when the post is still queued for the phone', async () => {
-    const until = new Date('2026-12-11T09:00:00.000Z');
+  it('waits at most fifteen minutes for a queued post, then sends without it', async () => {
+    // The phone's queue is hours deep, so a post is very rarely ready in time.
+    const until = new Date(Date.now() + 20 * 60 * 60_000); // the post's own 24h deadline
     const { renderer: r } = renderer(null, [], { kind: 'waiting', until });
     const email = await r.render(pushLog({ sequenceStep: 2 }) as never, 'u1');
-    expect(email).toMatchObject({ mentionsPost: false, postWaitUntil: until });
+    expect(email).toMatchObject({ mentionsPost: false });
+    const hold = email!.postWaitUntil!;
+    expect(hold.getTime()).toBeGreaterThan(Date.now());
+    expect(hold.getTime()).toBeLessThanOrEqual(Date.now() + 15 * 60_000 + 1_000);
+  });
+
+  it('does not hold an email whose push is older than the cap', async () => {
+    // Every later email of a sequence is hours or days old: it goes on schedule.
+    const until = new Date(Date.now() + 20 * 60 * 60_000);
+    const { renderer: r } = renderer(null, [], { kind: 'waiting', until });
+    const old = pushLog({ sequenceStep: 2, createdAt: new Date(Date.now() - 60 * 60_000) });
+    const email = await r.render(old as never, 'u1');
+    expect(email).toMatchObject({ mentionsPost: false, postWaitUntil: null });
+  });
+
+  it('never holds a job application for the phone', async () => {
+    // An application has to leave while the vacancy is open; the post can go in
+    // email 2 or 3 whenever the phone reaches that profile.
+    const until = new Date(Date.now() + 20 * 60 * 60_000);
+    const { renderer: r } = renderer(null, [], { kind: 'waiting', until });
+    const application = pushLog({
+      emailTemplate: 'spoke-with-someone-jobs',
+      sequenceStep: 1,
+      schoolName: 'Restaurant Safran Wien Indische Küche',
+    });
+    const email = await r.render(application as never, 'u1');
+    expect(email).toMatchObject({ step: 1, mentionsPost: false, postWaitUntil: null });
   });
 
   it('sends without a post when reading it fails', async () => {
