@@ -12,7 +12,7 @@ import {
   hasSequence,
   loadSequence,
   renderSequenceEmail,
-  SEQUENCE_LENGTH,
+  sequenceLength,
   type Region,
 } from './follow-up-sequences';
 import { buildSequenceVars, regionFor, type RowData } from './follow-up-vars';
@@ -64,7 +64,7 @@ export class FollowUpRenderer {
     const emails = loadSequence(key);
     // One email of every sequence tells one of the school's own posts (social-post.ts).
     const post = await this.postState(log, row);
-    for (let step = Math.max(1, fromStep); step <= SEQUENCE_LENGTH; step++) {
+    for (let step = Math.max(1, fromStep); step <= sequenceLength(key); step++) {
       const rendered = renderSequenceEmail(emails[step - 1]!, vars, region);
       if (rendered && post.kind === 'found') {
         const body = withPostParagraph(rendered.body, post.post.paragraph);

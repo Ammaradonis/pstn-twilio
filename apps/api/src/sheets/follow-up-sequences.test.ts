@@ -7,7 +7,10 @@ import {
   loadSequence,
   renderSequenceEmail,
   SEQUENCE_VARIABLES,
+  isJobSequence,
+  sequenceDays,
   sequenceDueAt,
+  sequenceLength,
   type SequenceVars,
 } from './follow-up-sequences';
 import {
@@ -198,6 +201,10 @@ describe('sequence variables', () => {
       my_number: '(877) 652-4532',
       call_time: '3:28pm on Saturday',
       call_note: 'A kid picked up and put the phone down.',
+      // The German job-application lines, composed from the same row.
+      category_line: 'ihr seid ein martial arts school in amarillo',
+      review_line: expect.stringContaining('sterne'),
+      street_line: 'die SW 34th Ave kenne ich gut',
       open_hours: '',
       hours_source: '',
       closed_times: '',
@@ -696,5 +703,45 @@ describe('SheetsFollowUpService sequence sweep', () => {
       emailStatus: 'SENT',
       sequenceStep: 6,
     });
+  });
+});
+
+describe('the job-application sequences', () => {
+  it('are three emails, on the day and then +3 and +7', () => {
+    for (const key of ['rang-out-jobs', 'spoke-with-someone-jobs']) {
+      expect(isJobSequence(key)).toBe(true);
+      expect(sequenceLength(key)).toBe(3);
+      expect(sequenceDays(key)).toEqual([0, 3, 7]);
+      expect(loadSequence(key).map((e) => e.step)).toEqual([1, 2, 3]);
+    }
+    // The martial-arts sequences keep six emails and their own days.
+    expect(sequenceLength('rang-out')).toBe(6);
+    expect(sequenceDays('rang-out')).toEqual([2, 4, 7, 10, 14, 21]);
+    expect(isJobSequence('rang-out')).toBe(false);
+  });
+
+  it('starts the same day rather than after 48 hours', () => {
+    const call = new Date('2026-12-10T09:00:00Z');
+    const now = new Date('2026-12-10T09:05:00Z');
+    // Step 1 is due at once; the 20-hour floor still stops step 2 following instantly.
+    expect(sequenceDueAt(call, 1, now, 'rang-out-jobs').getTime()).toBeGreaterThan(
+      call.getTime() + 19 * 60 * 60 * 1000,
+    );
+    expect(sequenceDueAt(call, 1, now, 'rang-out').getTime()).toBeGreaterThan(
+      call.getTime() + 47 * 60 * 60 * 1000,
+    );
+  });
+
+  it('send German copy with no punctuation and no old template lines', () => {
+    for (const key of ['rang-out-jobs', 'spoke-with-someone-jobs']) {
+      const body = loadSequence(key)
+        .map((e) => e.body)
+        .join('\n');
+      expect(body).not.toContain('Verführung');
+      expect(body).not.toContain('Feuer im Herzen');
+      expect(body).toContain('0676 4641354');
+      // Little to no punctuation: no sentence-ending full stop anywhere.
+      expect(body.split('\n').filter((l) => l.trim().endsWith('.'))).toEqual([]);
+    }
   });
 });

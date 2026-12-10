@@ -19,6 +19,7 @@ import type { Prisma } from '@prisma/client';
 import {
   MORE_PHONE_NUMBERS_HEADER,
   pickFollowUpTemplate,
+  pickJobSequence,
   US_STATES,
   type PushCallResultDto,
   type SheetDialListDto,
@@ -50,6 +51,7 @@ import {
   resolveTimeZone,
   SheetsTimezoneService,
 } from './sheets-timezone.service';
+import { isJobSequence, sequenceLength } from './follow-up-sequences';
 import { SheetsConfig } from './sheets.config';
 import {
   a1,
@@ -568,7 +570,15 @@ export class SheetsService {
       input.contactFormUrl,
     );
     const dueAt = ['PENDING', 'MANUAL', 'WAITING_RESEARCH'].includes(email.status)
-      ? new Date(Math.max(callEndedAt.getTime() + FOLLOW_UP_DELAY_MS, Date.now()))
+      ? new Date(
+          Math.max(
+            callEndedAt.getTime() +
+              // A job application starts the same day; the martial-arts follow-up
+              // keeps the 48 hours it always had.
+              (email.template && isJobSequence(email.template) ? 0 : FOLLOW_UP_DELAY_MS),
+            Date.now(),
+          ),
+        )
       : null;
 
     // An overwrite replaces the earlier outcome, so its unsent email goes too.
@@ -686,7 +696,12 @@ export class SheetsService {
     note: string | null;
   }> {
     const to = joinRecipients(recipients);
-    const decision = pickFollowUpTemplate(dto.orderedTags);
+    // The job-application workbook has its own two tags and its own sequences;
+    // everything else keeps the martial-arts templates.
+    const decision =
+      dto.spreadsheetId === this.cfg.jobSheetId
+        ? pickJobSequence(dto.orderedTags)
+        : pickFollowUpTemplate(dto.orderedTags);
     if (decision.template === null) {
       return { status: 'NONE', to, template: null, note: decision.reason };
     }
@@ -724,7 +739,7 @@ export class SheetsService {
         template: decision.template,
         note:
           recent.emailStatus === 'PENDING'
-            ? `A follow-up sequence to ${to} is already running (email ${recent.sequenceStep} of 6 is next); not starting another.`
+            ? `A follow-up sequence to ${to} is already running (email ${recent.sequenceStep} of ${sequenceLength(decision.template)} is next); not starting another.`
             : `Already emailed ${to} on ${recent.emailSentAt?.toISOString().slice(0, 10)}; not sending another.`,
       };
     }

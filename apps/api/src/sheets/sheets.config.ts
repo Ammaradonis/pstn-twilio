@@ -109,6 +109,15 @@ export class SheetsConfig {
     return this.get('UK_OFFICIAL_SHEET_ID') ?? '1RmfJeS9wj82LwvpNa5VdKRNwyQChzVyGwzLx31jP3ts';
   }
 
+  /**
+   * The job-application workbook ("Dec2026 Vienna Restaurants"): pushes here use
+   * the portal's two tags and their three-email sequences with the CV attached,
+   * never the martial-arts templates.
+   */
+  get jobSheetId(): string {
+    return this.get('JOB_PORTAL_SHEET_ID') ?? '1laabpcXzoRewSMgwncfRTP4LhFi9-FmiVxKnJqyOvuA';
+  }
+
   /** API settings that still need to be set; empty when ready. */
   missing(): string[] {
     const required: [string, string | undefined][] = [

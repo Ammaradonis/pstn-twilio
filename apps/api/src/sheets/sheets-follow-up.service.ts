@@ -9,13 +9,14 @@
  * the same email. After email 6 the row is SENT.
  */
 
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 
 import { backgroundJobsOff } from '../common/background-jobs';
 import { PrismaService } from '../prisma/prisma.service';
 
+import { CvService } from './cv.service';
 import { FollowUpRenderer } from './follow-up-renderer.service';
-import { SEQUENCE_LENGTH, sequenceDueAt } from './follow-up-sequences';
+import { isJobSequence, sequenceDueAt, sequenceLength } from './follow-up-sequences';
 import { GmailBudgetError, GmailService, NoDeliverableRecipientError } from './gmail.service';
 import {
   extractEmails,
@@ -68,6 +69,7 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly gmail: GmailService,
     private readonly renderer: FollowUpRenderer,
+    @Optional() private readonly cv?: CvService,
   ) {}
 
   onModuleInit(): void {
@@ -216,6 +218,8 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
       data: { emailStatus: 'SENDING', emailAttempts: { increment: 1 } },
     });
     if (claimed.count === 0 || !log.emailTo || !log.emailTemplate) return;
+    // Narrowed once: `log` is reassigned below, which drops the narrowing.
+    const template: string = log.emailTemplate;
 
     try {
       // Addresses the email finder has found for this school since the push
@@ -269,22 +273,45 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       // One email for every address (the best in To, the rest in Bcc): they
-      // all belong to the same school.
-      await this.gmail.send(log.connection.userId, log.emailTo!, email.subject, email.body, {
-        source: 'follow-up',
-        refId: log.id,
-        step: email.step,
-      });
+      // all belong to the same school. A job application carries the CV as a
+      // PDF in every one of its three emails.
+      const cv =
+        isJobSequence(template) && this.cv && log.schoolName
+          ? await this.cv.pdfFor(log.connection.userId, log.schoolName)
+          : null;
+      const attachment = cv
+        ? { filename: cv.filename, mimeType: 'application/pdf', content: cv.pdf }
+        : undefined;
+      const logArg = { source: 'follow-up' as const, refId: log.id, step: email.step };
+      // Without a CV the call is exactly the five-argument one it always was.
+      if (attachment) {
+        await this.gmail.send(
+          log.connection.userId,
+          log.emailTo!,
+          email.subject,
+          email.body,
+          logArg,
+          attachment,
+        );
+      } else {
+        await this.gmail.send(
+          log.connection.userId,
+          log.emailTo!,
+          email.subject,
+          email.body,
+          logArg,
+        );
+      }
       const sentAt = new Date();
       const next = email.step + 1;
       await this.prisma.sheetsPushLog.update({
         where: { id: log.id },
         data:
-          next <= SEQUENCE_LENGTH
+          next <= sequenceLength(template)
             ? {
                 emailStatus: 'PENDING',
                 sequenceStep: next,
-                emailDueAt: sequenceDueAt(log.callEndedAt, next, sentAt),
+                emailDueAt: sequenceDueAt(log.callEndedAt, next, sentAt, template),
                 emailSentAt: sentAt,
                 emailAttempts: 0,
                 emailError: null,
@@ -299,7 +326,7 @@ export class SheetsFollowUpService implements OnModuleInit, OnModuleDestroy {
               },
       });
       this.logger.log(
-        `Follow-up "${log.emailTemplate}" email ${email.step}/${SEQUENCE_LENGTH} (${email.region}) sent for push ${log.id}${email.mentionsPost ? " with the school's post" : ''}`,
+        `Follow-up "${log.emailTemplate}" email ${email.step}/${sequenceLength(template)} (${email.region}) sent for push ${log.id}${email.mentionsPost ? " with the school's post" : ''}`,
       );
     } catch (err) {
       const message = (err as Error).message.slice(0, 500);

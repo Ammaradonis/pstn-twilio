@@ -1,0 +1,39 @@
+STATUS: Spoke with someone
+========================================
+EMAIL 1
+Subject: danke für das gespräch heute
+
+hallo
+danke für das kurze gespräch heute
+ich war der anruf wegen der stelle als küchenhilfe
+{{category_line}}
+{{street_line}}
+damit sie ein bild von mir haben im anhang mein lebenslauf
+ich habe zuletzt in mehreren wiener küchen gearbeitet und suche jetzt eine feste stelle
+{{call_note}}
+liebe grüße ammar alkheder
+0676 4641354
+
+========================================
+EMAIL 2
+Subject: wie besprochen melde ich mich
+
+hallo
+ich melde mich wie besprochen noch einmal
+ich kann jede woche probearbeiten und auch am wochenende einspringen
+falls sie noch überlegen ich bin geduldig und weiter sehr interessiert
+im anhang mein lebenslauf
+liebe grüße ammar
+0676 4641354
+
+========================================
+EMAIL 3
+Subject: meine bewerbung bleibt stehen
+
+hallo
+ich möchte sie nicht weiter aufhalten
+nur ein letztes wort mein interesse an einer stelle in ihrer küche bleibt bestehen
+melden sie sich gerne wenn es passt
+im anhang mein lebenslauf
+ammar alkheder
+0676 4641354

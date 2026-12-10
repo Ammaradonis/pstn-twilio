@@ -20,6 +20,25 @@ export const SEQUENCE_LENGTH = 6;
 // Days after the call that email 1…6 goes out. Email 1 keeps the 48 hours
 // the single follow-up always had.
 export const SEQUENCE_DAYS = [2, 4, 7, 10, 14, 21] as const;
+// The job-application sequences are shorter and start at once: the candidate
+// called about a job, so the first email is the same day, then +3 and +7.
+export const JOB_SEQUENCE_DAYS = [0, 3, 7] as const;
+const JOB_SEQUENCES = new Set(['rang-out-jobs', 'spoke-with-someone-jobs']);
+
+/** True for the /magenta job-application sequences (three emails, CV attached). */
+export function isJobSequence(key: string): boolean {
+  return JOB_SEQUENCES.has(key);
+}
+
+/** How many emails this sequence has. */
+export function sequenceLength(key: string): number {
+  return (isJobSequence(key) ? JOB_SEQUENCE_DAYS : SEQUENCE_DAYS).length;
+}
+
+/** The day offsets this sequence uses. */
+export function sequenceDays(key: string): readonly number[] {
+  return isJobSequence(key) ? JOB_SEQUENCE_DAYS : SEQUENCE_DAYS;
+}
 // A late or retried email never lands less than this before the next one.
 export const MIN_GAP_MS = 20 * 60 * 60 * 1000;
 
@@ -44,6 +63,12 @@ export const SEQUENCE_VARIABLES = [
   'my_number',
   'call_time',
   'call_note',
+  // Whole charming sentences the renderer composes from the row, so a missing
+  // fact drops a line instead of printing a gap (see follow-up-vars.ts). They
+  // exist for the German job-application sequences.
+  'category_line',
+  'review_line',
+  'street_line',
   // The school's opening hours (opening-hours.ts), when its row has them.
   ...HOURS_VARIABLES,
 ] as const;
@@ -51,7 +76,13 @@ export type SequenceVariable = (typeof SEQUENCE_VARIABLES)[number];
 export type SequenceVars = Record<SequenceVariable, string>;
 
 // Variables that may be empty: a line that uses one while it is empty is left out.
-const OPTIONAL_VARIABLES = new Set<SequenceVariable>(['call_note', ...HOURS_VARIABLES]);
+const OPTIONAL_VARIABLES = new Set<SequenceVariable>([
+  'call_note',
+  'category_line',
+  'review_line',
+  'street_line',
+  ...HOURS_VARIABLES,
+]);
 
 export interface SequenceEmail {
   step: number;
@@ -86,8 +117,10 @@ export function loadSequence(key: string): SequenceEmail[] {
   if (!dir) throw new Error('Follow-up sequences are missing from the API build.');
   if (!hasSequence(key)) throw new Error(`No follow-up sequence for "${key}".`);
   const emails = parseSequence(readFileSync(join(dir, `${key}.txt`), 'utf8'));
-  if (emails.length !== SEQUENCE_LENGTH) {
-    throw new Error(`Sequence "${key}" has ${emails.length} emails, expected ${SEQUENCE_LENGTH}.`);
+  if (emails.length !== sequenceLength(key)) {
+    throw new Error(
+      `Sequence "${key}" has ${emails.length} emails, expected ${sequenceLength(key)}.`,
+    );
   }
   cache.set(key, emails);
   return emails;
@@ -173,8 +206,14 @@ function adaptToVars(email: SequenceEmail, vars: SequenceVars): SequenceEmail {
 }
 
 /** When email `step` (1-based) is due: its day after the call, never too soon after the last one. */
-export function sequenceDueAt(callEndedAt: Date, step: number, now: Date): Date {
-  const days = SEQUENCE_DAYS[Math.min(step, SEQUENCE_LENGTH) - 1]!;
-  const planned = callEndedAt.getTime() + days * 24 * 60 * 60 * 1000;
+export function sequenceDueAt(
+  callEndedAt: Date,
+  step: number,
+  now: Date,
+  key: string = 'rang-out',
+): Date {
+  const days = sequenceDays(key);
+  const offset = days[Math.min(step, days.length) - 1]!;
+  const planned = callEndedAt.getTime() + offset * 24 * 60 * 60 * 1000;
   return new Date(Math.max(planned, now.getTime() + MIN_GAP_MS));
 }

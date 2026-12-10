@@ -65,6 +65,8 @@ export type Angle =
  */
 export const TAG_ANGLE: Record<CallStatusTag, Angle> = {
   'Rang out': 'missed',
+  // The job-portal tag: somebody picked up and there was a conversation.
+  'Spoke with someone': 'owner-answers',
   "Rang out but voicemail box hasn't been set up yet": 'no-voicemail',
   'Line is busy': 'missed',
   Voicemail: 'missed',

@@ -261,6 +261,60 @@ export function buildSequenceVars(
     my_number: localNumber(status.from ?? ctx.callerE164, region),
     call_time: `${time} on ${weekday}`,
     call_note: note ? sentence(note) : '',
+    category_line: categoryLine(row.category, city || state),
+    review_line: reviewLine(row.rating, row.reviewcount ?? row.reviews),
+    street_line: streetFromAddress(address, region)
+      ? `die ${streetFromAddress(address, region)} kenne ich gut`
+      : '',
     ...hoursVars(weekFromRow(row)),
   };
+}
+
+// The German job-application emails say what the business is, and Google's
+// category is written in English ("Lebanese restaurant"). Only the words that
+// make a German sentence are translated; anything unknown is left as it is.
+const GERMAN_CATEGORY: Record<string, string> = {
+  'austrian restaurant': 'österreichisches restaurant',
+  'italian restaurant': 'italienisches restaurant',
+  'asian restaurant': 'asiatisches restaurant',
+  'chinese restaurant': 'chinesisches restaurant',
+  'greek restaurant': 'griechisches restaurant',
+  'turkish restaurant': 'türkisches restaurant',
+  'lebanese restaurant': 'libanesisches restaurant',
+  'japanese restaurant': 'japanisches restaurant',
+  'indian restaurant': 'indisches restaurant',
+  'vietnamese restaurant': 'vietnamesisches restaurant',
+  'korean restaurant': 'koreanisches restaurant',
+  'french restaurant': 'französisches restaurant',
+  'spanish restaurant': 'spanisches restaurant',
+  'german restaurant': 'deutsches restaurant',
+  'balkan restaurant': 'balkanisches restaurant',
+  'pizza restaurant': 'pizzeria',
+  'kebab shop': 'kebabstand',
+  cafe: 'café',
+  bar: 'bar',
+  pub: 'pub',
+  restaurant: 'restaurant',
+};
+
+/** "ihr seid ein libanesisches restaurant in wien", or '' with no category. */
+function categoryLine(raw: string | undefined, town: string): string {
+  const category = (raw ?? '').trim().toLowerCase();
+  if (!category) return '';
+  const name = GERMAN_CATEGORY[category] ?? category;
+  return town ? `ihr seid ein ${name} in ${town.toLowerCase()}` : `ihr seid ein ${name}`;
+}
+
+/**
+ * The compliment, and only a real one: a business with no reviews gets no line
+ * at all rather than an invented one.
+ */
+function reviewLine(rating: string | undefined, reviews: string | undefined): string {
+  const count = String(reviews ?? '').replace(/[^\d]/g, '');
+  const stars = (rating ?? '').trim();
+  if (!count || Number(count) === 0) return '';
+  const many = Number(count) === 1 ? 'eine bewertung' : `${count} bewertungen`;
+  return stars
+    ? `${many} und ${stars} sterne das sagt schon einiges über eure küche`
+    : `${many} das sagt schon einiges über eure küche`;
 }
