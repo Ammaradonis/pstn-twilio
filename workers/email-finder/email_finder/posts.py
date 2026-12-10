@@ -217,7 +217,7 @@ class PostsRunner:
                 return {"id": item["id"], "outcome": "retry", "reason": found.blocked[:300],
                         "retryAfterS": wait}
             if found.post is None:
-                notes.append(f"@{target}: Instagram says it doesn't exist" if found.missing
+                notes.append(f"{target}: {app.capitalize()} says it isn't there" if found.missing
                              else f"{target}: {found.note or 'no post could be read'}")
                 continue
             return await self._found(item, school, app, target, found.post)

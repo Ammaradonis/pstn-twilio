@@ -208,11 +208,126 @@ def test_a_spent_daily_limit_is_ready_with_the_counters_next_day(tmp_path):
 def test_facebook_app_reads_the_page_then_its_about_tab(tmp_path, monkeypatch):
     _quick(monkeypatch)
     fb = "com.facebook.katana"
-    phone = FakePhone(tmp_path, [screen(fb, ("CALSMA Taekwondo", "", False), ("About", "", True)),
-                                 screen(fb, ("Contact info", "", False), ("info@calsma.com", "", False))],
+    header = screen(fb, ("CALSMA Taekwondo", "", True), ("812 followers", "", True), ("About", "", True))
+    # The posts start before any address: only the About tab can still have one.
+    with_posts = screen(fb, ("CALSMA Taekwondo", "", True), ("812 followers", "", True),
+                        ("About", "", True), ("All posts", "", False))
+    about = screen(fb, ("Contact info", "", False), ("info@calsma.com", "", False))
+    phone = FakePhone(tmp_path, [header, with_posts, about],
                       foreground=f"{fb}/com.facebook.katana.activity.FbMainTabActivity")
     found = asyncio.run(phone.facebook("https://www.facebook.com/calsma"))
     assert found.emails == {"info@calsma.com": "page"}
+    assert any(c.startswith("input tap") for c in phone.commands)  # About was opened
+    assert not any(c.startswith("input swipe") for c in phone.commands)  # the posts were not scrolled
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+FB = "com.facebook.katana"
+
+
+def _fb_screen(name: str) -> str:
+    """A real dump from the Galaxy A20e (2026-12-10), Facebook nodes only."""
+    return (FIXTURES / f"fb_page_{name}.xml").read_text(encoding="utf-8")
+
+
+def test_facebook_lookup_opens_the_page_with_the_link_the_app_accepts(tmp_path, monkeypatch):
+    """The real Paragould ATA page: header, then Details with its address. The
+    app refuses https links ("unable to resolve Intent"), so the lookup must use
+    fb://facewebmodal, and read only the page's own Details."""
+    _quick(monkeypatch)
+    phone = FakePhone(tmp_path, [_fb_screen("header"), _fb_screen("contact"), _fb_screen("posts")],
+                      foreground=f"{FB}/.immersiveactivity.ImmersivePortraitActivity")
+    found = asyncio.run(phone.facebook("https://m.facebook.com/ParagouldATA/videos/"))
+    assert found.emails == {"info@ataparagould.com": "page"}
+    assert not found.blocked and not found.missing
+    starts = [c for c in phone.commands if c.startswith("am start")]
+    assert starts == ["am start -a android.intent.action.VIEW -d "
+                      "'fb://facewebmodal/f?href=https://www.facebook.com/paragouldata'"]
+    assert "Paragould" in found.context and "1723 West Kingshighway" in found.context
+
+
+def test_facebook_lookup_never_reads_another_apps_screen(tmp_path, monkeypatch):
+    """What the old lookup did: the link failed and the screen that was up (here
+    an Instagram caption with someone's address) was read as the school's page."""
+    _quick(monkeypatch)
+    other = screen(IG, ("dm me at someone.else@gmail.com", "", False))
+    phone = FakePhone(tmp_path, [other], foreground="com.sec.android.app.launcher/.activities.LauncherActivity")
+    found = asyncio.run(phone.facebook("https://www.facebook.com/paragouldata"))
+    assert found.emails == {} and found.blocked == "the Facebook page did not open"
+
+
+def test_facebook_news_feed_fallback_is_not_read(tmp_path, monkeypatch):
+    """Seen live for facebook.com/kswsanmateo: the app shows its News Feed for a
+    page it won't show. Nothing on it is read, and the page counts as not there,
+    so the row isn't deferred to try it again every day."""
+    _quick(monkeypatch)
+    feed = screen(FB, ("Allison Julie\u20224h\u2022Shared with: Public group", "", False),
+                  ("Call me, plumber wanted: allison@example.com", "", True))
+    phone = FakePhone(tmp_path, [feed], foreground=f"{FB}/.activity.FbMainTabActivity")
+    found = asyncio.run(phone.facebook("https://www.facebook.com/kswsanmateo"))
+    assert found.emails == {} and found.missing and not found.blocked
+
+
+def test_facebook_still_loading_is_blocked_not_missing(tmp_path, monkeypatch):
+    _quick(monkeypatch)
+    loading = screen(FB, ("Loading", "", False))
+    phone = FakePhone(tmp_path, [loading], foreground=f"{FB}/.activity.FbMainTabActivity")
+    found = asyncio.run(phone.facebook("https://www.facebook.com/slowdojo"))
+    assert found.blocked == "the Facebook page did not open" and not found.missing
+
+
+def test_a_page_facebook_says_is_gone_is_missing_not_blocked(tmp_path, monkeypatch):
+    _quick(monkeypatch)
+    gone = screen(FB, ("This content isn't available right now", "", False))
+    phone = FakePhone(tmp_path, [gone], foreground=f"{FB}/.activity.FbMainTabActivity")
+    found = asyncio.run(phone.facebook("https://www.facebook.com/closeddojo"))
+    assert found.missing and not found.blocked and not found.emails
+
+
+def test_the_app_refusing_the_link_is_reported(tmp_path, monkeypatch):
+    _quick(monkeypatch)
+    phone = FakePhone(tmp_path, [_fb_screen("header")], foreground=f"{FB}/.activity.FbMainTabActivity")
+
+    async def refuse(command, timeout=25):
+        phone.commands.append(command)
+        return "Error: Activity not started, unable to resolve Intent"
+    phone._shell = refuse
+    found = asyncio.run(phone.facebook("https://www.facebook.com/paragouldata"))
+    assert found.blocked == "the Facebook app did not take the page link" and not found.emails
+
+
+def test_the_last_page_is_not_mistaken_for_the_next(tmp_path, monkeypatch):
+    """The app shows the page it was left on for a moment before the new one."""
+    _quick(monkeypatch)
+    old = screen(FB, ("Paragould ATA", "", True), ("1.5 thousand followers", "", True),
+                 ("old@ataparagould.com", "", False))
+    new = screen(FB, ("CALSMA Taekwondo", "", True), ("812 followers", "", True),
+                 ("info@calsma.com", "", False))
+    phone = FakePhone(tmp_path, [old, new, new], foreground=f"{FB}/.activity.FbMainTabActivity")
+    phone._fb_last_page = "Paragould ATA"
+    found = asyncio.run(phone.facebook("https://www.facebook.com/calsma"))
+    assert found.emails == {"info@calsma.com": "page"}
+
+
+@pytest.mark.parametrize("link, page", [
+    ("https://www.facebook.com/ParagouldATA", "https://www.facebook.com/paragouldata"),
+    ("http://www.facebook.com/TamAikido", "https://www.facebook.com/tamaikido"),
+    ("https://m.facebook.com/IMAASV/videos/", "https://www.facebook.com/imaasv"),
+    ("https://www.facebook.com/ChurchsMartialArts/reviews/", "https://www.facebook.com/churchsmartialarts"),
+    ("https://www.facebook.com/pg/dojo/about/", "https://www.facebook.com/dojo"),
+    ("https://www.facebook.com/profile.php?id=100085369657214&mibextid=ZbWKwL",
+     "https://www.facebook.com/profile.php?id=100085369657214"),
+    ("https://www.facebook.com/people/Some-Dojo/100064512345678/",
+     "https://www.facebook.com/profile.php?id=100064512345678"),
+    ("https://www.facebook.com/Evolution-muay-thai-martial-science-989502301078595",
+     "https://www.facebook.com/evolution-muay-thai-martial-science-989502301078595"),
+    ("https://www.facebook.com/sharer.php?u=https://dojo.com", None),
+    ("https://www.facebook.com/groups/123456/", None),
+    ("https://www.instagram.com/dojo/", None),
+])
+def test_facebook_links_become_the_page_itself(link, page):
+    from email_finder.android import fb_page_url
+    assert fb_page_url(link) == page
 
 
 # ── the engine: the phone as the backup, and the notification's wording ─────

@@ -217,7 +217,40 @@ def newest_post(posts: list[FeedPost]) -> FeedPost | None:
 _FB_SHORT = re.compile(r"^(\d+)\s*(m|min|mins|h|hr|hrs|d|w|wk|y|yr)$", re.I)
 _FB_DATE = re.compile(r"^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? (\d{1,2})"
                       r"(?:, (\d{4}))?", re.I)
-_FB_FOLLOWERS = re.compile(r"[\d.,]+\s*(?:thousand|million|[KM])?\s*(?:followers|likes)\b", re.I)
+_FB_FOLLOWERS = re.compile(r"\b[\d.,]+\s*(?:thousand|million|[KM])?\s*(?:followers|likes|friends)\b", re.I)
+_FB_UNAVAILABLE = re.compile(r"(?:content|page) isn['\u2019]?t available|page not found|"
+                             r"content is no longer available", re.I)
+_FB_NOT_PAGES = {"sharer", "sharer.php", "share", "groups", "events", "watch", "login", "login.php",
+                 "hashtag", "story.php", "permalink.php", "photo.php", "photo", "reel", "plugins",
+                 "tr", "dialog", "privacy", "policies", "help", "business", "ads", "marketplace",
+                 "home.php", "search", "gaming", "stories", "notes", "media", "l.php"}
+
+
+def fb_page_url(url: str) -> str | None:
+    """Any link to a Facebook page -> the page itself, as the app opens it:
+    https://www.facebook.com/<page>, or .../profile.php?id=<n>. A post, video
+    or reviews link names the page first ("/IMAASV/videos/"); the app is only
+    ever asked for the page, never for a post or someone's share link."""
+    m = re.match(r"^(?:https?://)?(?:[a-z0-9-]+\.)?(?:facebook|fb)\.com/([^#]*)$", (url or "").strip(), re.I)
+    if not m:
+        return None
+    rest = m[1]
+    ident = re.search(r"(?:^|[?&])id=(\d{5,})", rest)
+    path = [p for p in rest.split("?")[0].split("/") if p]
+    if path and path[0].lower() in {"profile.php", "people", "p"}:
+        number = ident[1] if ident else next((re.sub(r"^.*-", "", p) for p in reversed(path)
+                                              if re.search(r"\d{6,}$", p)), None)
+        if number and number.isdigit():
+            return f"https://www.facebook.com/profile.php?id={number}"
+        return None
+    if path and path[0].lower() == "pg" and len(path) > 1:
+        path = path[1:]
+    if not path:
+        return None
+    page = path[0]
+    if page.lower() in _FB_NOT_PAGES or not re.fullmatch(r"[A-Za-z0-9.\-]{2,80}", page):
+        return None
+    return f"https://www.facebook.com/{page.lower()}"
 
 
 def fb_post_date(meta: str, now: datetime_t) -> date_t | None:
@@ -255,7 +288,8 @@ def fb_post_date(meta: str, now: datetime_t) -> date_t | None:
 def fb_page_name(nodes: list[Node]) -> str | None:
     """The page's name, read from its header: the button just above "1.5K followers".
     None when the page did not open (the app falls back to the News Feed)."""
-    followers = next((n for n in nodes if _FB_FOLLOWERS.fullmatch(n.label.strip())), None)
+    followers = next((n for n in nodes if len(n.label) <= 60 and _FB_FOLLOWERS.search(n.label)
+                      and "\u2022" not in n.label), None)
     if followers is None:
         return None
     above = [n for n in nodes if n.clickable and n.label and n.bounds[3] <= followers.bounds[1] + 4
@@ -599,6 +633,7 @@ class Galaxy:
         self._wanted = 0  # lookups waiting for the phone right now
         self._ambient_note = ""  # why the last slice did nothing, for the log
         self._ambient_has_turn = False
+        self._fb_last_page: str | None = None  # the page the Facebook app was left on
 
     # ── adb plumbing ─────────────────────────────────────────────────────────
 
@@ -1134,23 +1169,19 @@ class Galaxy:
 
     async def _facebook_posts(self, url: str, max_posts: int) -> PostsLookup:
         result = PostsLookup()
-        if not re.fullmatch(r"https://www\.facebook\.com/[A-Za-z0-9.\-/?=_]+", url):
-            result.blocked = "invalid Facebook page URL"
+        page_url = fb_page_url(url)
+        if page_url is None:
+            result.note = "not a Facebook page link"
             return result
-        # The app takes no https link directly ("No activity found"); fb://facewebmodal does.
-        await self._shell(f"am start -a android.intent.action.VIEW -d 'fb://facewebmodal/f?href={url}'")
-        page = None
-        for _ in range(LOAD_S):
-            await asyncio.sleep(1)
-            stop = await self._stopped("facebook")
-            if stop:
-                result.blocked = stop
-                return result
-            page = fb_page_name([n for n in await self._screen() if n.package == FACEBOOK])
-            if page:
-                break
-        if not page:
-            result.note = "the Facebook page did not open"
+        page, problem = await self._open_fb_page(page_url)
+        if problem == "missing":
+            result.missing = True
+            return result
+        if page is None:
+            if problem == "the Facebook page did not open":
+                result.note = problem
+            else:
+                result.blocked = problem
             return result
         width, height = await self._geometry()
         now = datetime_t.now()
@@ -1288,26 +1319,85 @@ class Galaxy:
         finally:
             self._wanted -= 1
 
+    async def _open_fb_page(self, url: str) -> tuple[str | None, str]:
+        """Open a page in the Facebook app: (its name, "") once its header is on
+        screen, else (None, why), with why == "missing" for a page Facebook says
+        is gone. The app refuses https links ("unable to resolve Intent": the old
+        lookup then read whatever screen was up), but takes fb://facewebmodal.
+        Only the app's own nodes count, and only a page header: the app falls
+        back to the News Feed for a link it can't show, and that is never read."""
+        out = await self._shell(f"am start -a android.intent.action.VIEW -d 'fb://facewebmodal/f?href={url}'")
+        if "unable to resolve" in out.lower() or out.lower().lstrip().startswith("error"):
+            return None, "the Facebook app did not take the page link"
+        stale = self._fb_last_page
+        feed = False
+        for second in range(LOAD_S):
+            await asyncio.sleep(1)
+            stop = await self._stopped("facebook")
+            if stop:
+                return None, stop
+            nodes = [n for n in await self._screen() if n.package == FACEBOOK]
+            if any(_FB_UNAVAILABLE.search(n.label) for n in nodes):
+                return None, "missing"
+            # Other people's posts with no page header: the app is up and showed
+            # its News Feed, which is what it does for a page it won't show.
+            feed = any("shared with" in n.label.lower() for n in nodes) and not fb_page_name(nodes)
+            name = fb_page_name(nodes)
+            # The last page this phone opened can show for a moment before the
+            # new one: the same name only counts once it has stayed a while.
+            if name and (name != stale or second >= 4):
+                self._fb_last_page = name
+                return name, ""
+        return None, ("missing" if feed else "the Facebook page did not open")
+
     async def _facebook(self, url: str) -> AppLookup:
         result = AppLookup()
-        await self._shell(f"am start -a android.intent.action.VIEW -d '{url}' -p {FACEBOOK}")
-        for step in range(3):
-            await asyncio.sleep(SETTLE_S)
+        page_url = fb_page_url(url)
+        if page_url is None:
+            log.info("%s Facebook: %s is not a page link; not opened", DEVICE_NAME, url)
+            result.missing = True
+            return result
+        name, problem = await self._open_fb_page(page_url)
+        if problem == "missing":
+            log.info("%s Facebook: %s isn't available to the app (gone, or it showed the News Feed)",
+                     DEVICE_NAME, page_url)
+            result.missing = True
+            return result
+        if name is None:
+            result.blocked = problem
+            return result
+        log.info("%s Facebook: opened %s (%s)", DEVICE_NAME, page_url, name)
+        width, height = await self._geometry()
+        nodes: list[Node] = []
+        # The address sits in the page's Details (Contact info), between the
+        # header and the posts; posts carry other people's addresses, so the
+        # reading stops where they begin.
+        for _ in range(4):
             stop = await self._stopped("facebook")
             if stop:
                 result.blocked = stop
                 return result
-            nodes = await self._screen()
-            result.context = (result.context + " " + " ".join(n.label for n in nodes if n.label))[:4000]
-            for email in emails_on_screen(nodes):
+            nodes = [n for n in await self._screen() if n.package == FACEBOOK]
+            posts_top = next((n.bounds[1] for n in nodes if not n.clickable
+                              and n.label.strip().lower() in {"all posts", "posts"}), None)
+            details = [n for n in nodes if posts_top is None or n.bounds[1] < posts_top]
+            result.context = (result.context + " " + " ".join(n.label for n in details if n.label))[:4000]
+            for email in emails_on_screen(details):
                 result.emails.setdefault(email, "page")
-            if result.emails:
+            if result.emails or posts_top is not None:
                 break
-            about = find_button(nodes, "About", "See About info", "Contact info") if step == 0 else None
+            await self._input(f"input swipe {width // 2} {int(height * 0.8)} {width // 2} {int(height * 0.3)} 500")
+            await asyncio.sleep(1.5)
+        if not result.emails:
+            about = find_button(nodes, "About", "See About info", "Contact info", "See all details")
             if about:
                 await self._tap(about)
-            elif step > 0:
-                break
+                await asyncio.sleep(SETTLE_S)
+                about_nodes = [n for n in await self._screen() if n.package == FACEBOOK]
+                result.context = (result.context + " " + " ".join(n.label for n in about_nodes if n.label))[:4000]
+                for email in emails_on_screen(about_nodes):
+                    result.emails.setdefault(email, "page")
+        log.info("%s Facebook %s: %d address(es)", DEVICE_NAME, page_url, len(result.emails))
         return result
 
     # ── WhatsApp ─────────────────────────────────────────────────────────────

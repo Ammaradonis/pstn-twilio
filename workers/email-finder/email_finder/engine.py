@@ -1090,7 +1090,7 @@ class _Job:
                 self.finding.notes.append(f"Galaxy A20e didn't look at {url} ({found.blocked})")
             return
         if found.missing:
-            log.info("Instagram says %s doesn't exist (tried twice on the Galaxy A20e)", url)
+            log.info("%s says %s isn't there (Galaxy A20e)", app.capitalize(), url)
             return
         if must_match and not self._relevant(found.context):
             log.info("Galaxy A20e: %s isn't this school; not used", url)
