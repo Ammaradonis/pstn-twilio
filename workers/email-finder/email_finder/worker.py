@@ -43,6 +43,7 @@ from .fetch import Fetcher
 from .forms import FormSender
 from .android import Galaxy, find_adb
 from .google_free import GoogleFreeSearch
+from .phone_google import PhoneFirstGoogle, PhoneGoogle
 from . import nlp
 from .search import BraveSearch
 from .validate import DomainChecker
@@ -408,6 +409,17 @@ async def run() -> bool:
         ready = await galaxy.available()
         log.info("Galaxy A20e backup for Facebook/Instagram: %s", "ready" if ready else
                  "not connected or locked right now (checked again before each use)")
+    if galaxy is not None and settings.phone_google:
+        # Google on the phone before anything headless: the home-screen widget
+        # (Google app, one account) and Chrome (another account) are signed in
+        # already, so a query costs no Brave credit and never meets the
+        # cookies-file wall. The headless pass stays as the fallback, Brave after
+        # that.
+        google = PhoneFirstGoogle(
+            PhoneGoogle(galaxy, cache, daily_limit=settings.phone_google_daily_limit), google
+        )
+        log.info("Google searches run on the Galaxy A20e first: the home-screen widget and "
+                 "Chrome, each signed into its own account")
     engine = Engine(fetcher, search, DomainChecker(cache), settings.max_site_pages,
                     google=google, google_mode=settings.google_free, galaxy=galaxy,
                     collect=settings.collect)

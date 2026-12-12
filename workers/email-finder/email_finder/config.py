@@ -147,6 +147,11 @@ class Settings:
     galaxy: bool = True
     galaxy_serial: str | None = None
     galaxy_daily_limit: int = 150
+    # Google searches on the phone (phone_google.py): the home-screen widget and
+    # Chrome, each signed into a different account, before the headless pass and
+    # before Brave. One cap per surface, so neither account sees too much.
+    phone_google: bool = True
+    phone_google_daily_limit: int = 120
     # What the phone watches between lookups (ambient.py): the Reels session,
     # its engagement actions, and the caps that bound them.
     ambient: AmbientSettings = field(default_factory=ambient_settings)
@@ -220,6 +225,9 @@ def load_settings() -> Settings:
         galaxy=(os.environ.get("EMAIL_FINDER_GALAXY") or "on").strip().lower() not in ("off", "0", "no"),
         galaxy_serial=os.environ.get("EMAIL_FINDER_GALAXY_SERIAL") or None,
         galaxy_daily_limit=_int("EMAIL_FINDER_GALAXY_DAILY_LIMIT", 150),
+        phone_google=(os.environ.get("EMAIL_FINDER_PHONE_GOOGLE") or "on").strip().lower()
+        not in ("off", "0", "no"),
+        phone_google_daily_limit=_int("EMAIL_FINDER_PHONE_GOOGLE_DAILY_LIMIT", 120),
         ambient=ambient_settings(),
         vertex_project=vertex_project,
         vertex_data_store=vertex_data_store,
