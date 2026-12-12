@@ -10,6 +10,8 @@ import sqlite3
 
 
 LOOKUP_COUNTERS = {"google-web", "google-cse", "social-facebook", "social-instagram", "galaxy"}
+# The A20e Google searches keep one counter per surface (phone_google.py).
+LOOKUP_PREFIXES = ("phone-google-",)
 
 
 def reset_lookup_limits(database: Path, *, day: str | None = None) -> dict[str, int]:
@@ -20,7 +22,9 @@ def reset_lookup_limits(database: Path, *, day: str | None = None) -> dict[str, 
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute("SELECT name, n FROM counters WHERE day = ?", (day,)).fetchall()
-            previous = {name: count for name, count in rows if name in LOOKUP_COUNTERS
+            previous = {name: count for name, count in rows
+                        if name in LOOKUP_COUNTERS
+                        or name.startswith(LOOKUP_PREFIXES)
                         or re.fullmatch(r"(?:google|brave):[0-9a-f]{12}", name)}
             connection.executemany("UPDATE counters SET n = 0 WHERE day = ? AND name = ?",
                                    [(day, name) for name in previous])

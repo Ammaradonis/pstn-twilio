@@ -399,7 +399,6 @@ async function main(argv = process.argv.slice(2)) {
   let state = 'standing-by';
   let detail = null;
   let waits = 0;
-  let pendingReset = null; // the dashboard's reset request this runner has seen
 
   // The dashboard's one reset switch reaches a host through the lease: the API
   // says which request is pending, the host applies it locally and says when.
@@ -421,7 +420,9 @@ async function main(argv = process.argv.slice(2)) {
    * but they still report that they saw the request.
    */
   const applyReset = async (requestedAt) => {
-    if (!requestedAt || requestedAt <= (lastApplied() || '')) return;
+    if (!requestedAt) return;
+    const applied = lastApplied();
+    if (applied && Date.parse(requestedAt) <= Date.parse(applied)) return;
     if (jobId === 'email-finder') {
       const python = path.join(REPO, 'workers', 'email-finder', '.venv', 'Scripts', 'python.exe');
       const script = path.join(REPO, 'workers', 'email-finder', 'scripts', 'reset_lookup_limits.py');
@@ -438,15 +439,15 @@ async function main(argv = process.argv.slice(2)) {
 
   const ask = async () => {
     try {
-      await applyReset(pendingReset);
-      const appliedAt = lastApplied();
       const answer = await post(env, `${jobId}/lease`, {
         host: 'pc',
         state,
         detail,
-        ...(appliedAt ? { quotaResetAppliedAt: appliedAt } : {}),
+        ...(lastApplied() ? { quotaResetAppliedAt: lastApplied() } : {}),
       });
-      pendingReset = answer.quotaResetRequestedAt || null;
+      // Apply the dashboard's reset as soon as it is seen: a scheduled run can
+      // exit before the next round, and then the counters would never be zeroed.
+      await applyReset(answer.quotaResetRequestedAt || null);
       rememberPlacement(jobId, answer.runOn);
       return answer;
     } catch (e) {
