@@ -149,3 +149,13 @@ test('creates the mount points the read-only code folder cannot', () => {
     'workers/email-finder/.cache',
   ]);
 });
+
+// ── the dashboard's one quota reset ──────────────────────────────────────────
+
+test('applies a reset request once, and only when it is newer than the last', () => {
+  assert.equal(needsReset(null, null), false);
+  assert.equal(needsReset('2026-12-12T18:00:00.000Z', null), true);
+  assert.equal(needsReset('2026-12-12T18:00:00.000Z', '2026-12-12T17:00:00.000Z'), true);
+  assert.equal(needsReset('2026-12-12T18:00:00.000Z', '2026-12-12T18:00:00.000Z'), false);
+  assert.equal(needsReset('2026-12-12T17:00:00.000Z', '2026-12-12T18:00:00.000Z'), false);
+});
