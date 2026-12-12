@@ -33,6 +33,7 @@ const CODE = path.join(BASE, 'code');
 const STATE = path.join(BASE, 'state');
 const SECRETS = path.join(BASE, 'secrets');
 const RUNNER_STATE = path.join(BASE, 'runner-state.json');
+const QUOTA_RESET_FILE = path.join(BASE, 'quota-reset.json');
 const TICK_MS = 60_000;
 const RESTART_PAUSE_MS = 60_000;
 
@@ -180,6 +181,80 @@ function docker(args) {
   return spawnSync('docker', args, { encoding: 'utf8', timeout: 180_000 });
 }
 
+/**
+ * Has the dashboard asked for a reset this runner has not applied yet? The
+ * request is an ISO timestamp; the runner keeps the one it last applied.
+ */
+function needsReset(requestedAt, appliedAt) {
+  if (!requestedAt) return false;
+  if (!appliedAt) return true;
+  return Date.parse(requestedAt) > Date.parse(appliedAt);
+}
+
+/**
+ * Zero today's lookup counters in a job's SQLite caches, in a throwaway
+ * container of the python image (the caches are mounted inside it).
+ *
+ * Only a `counters(name, day, n)` table is touched, the same one the PC's
+ * reset_lookup_limits.py zeroes; saved sessions, security pauses and cached
+ * results stay as they are. A cache without that table (or no state yet) is an
+ * empty success: there was nothing to reset.
+ */
+const RESET_COUNTERS_PY = `
+import datetime as dt, glob, json, sqlite3
+day = dt.datetime.now(dt.timezone.utc).date().isoformat()
+out = {}
+for path in sorted(glob.glob('/reset/**/*.sqlite', recursive=True)):
+    try:
+        con = sqlite3.connect(path, timeout=60)
+        try:
+            with con:
+                cols = {r[1] for r in con.execute('PRAGMA table_info(counters)')}
+                if not {'name', 'day', 'n'} <= cols:
+                    continue
+                rows = con.execute('SELECT name, n FROM counters WHERE day = ?', (day,)).fetchall()
+                if rows:
+                    con.execute('UPDATE counters SET n = 0 WHERE day = ?', (day,))
+                out[path] = {name: n for name, n in rows}
+        finally:
+            con.close()
+    except Exception as err:
+        out[path] = 'error: %s' % err
+print(json.dumps(out))
+`;
+
+function resetJobCaches(jobId, config, base = BASE) {
+  const state = path.join(base, 'state', jobId);
+  if (!fs.existsSync(state)) return { ok: true, reset: {}, note: 'no state on the server' };
+  const image = config.server.images.python || 'bestsoftphone/jobs-python:1';
+  const result = docker([
+    'run',
+    '--rm',
+    '--network',
+    'none',
+    '-v',
+    `${state}:/reset`,
+    image,
+    'python',
+    '-c',
+    RESET_COUNTERS_PY,
+  ]);
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      note: (result.stderr || result.stdout || `docker exit ${result.status}`).trim().slice(0, 300),
+    };
+  }
+  let reset = {};
+  try {
+    reset = JSON.parse((result.stdout || '').trim().split('\n').pop());
+  } catch {
+    return { ok: false, note: 'the reset container printed no counters' };
+  }
+  const failed = Object.entries(reset).filter(([, value]) => typeof value === 'string');
+  return failed.length ? { ok: false, reset, note: failed[0][1] } : { ok: true, reset };
+}
+
 /** running | exited | created | missing, with the exit details. */
 function container(jobId) {
   const r = docker([
@@ -234,6 +309,10 @@ function stopContainer(jobId) {
 async function tick(config, env, memory) {
   const runnerState = readJson(RUNNER_STATE, {});
   const reports = readJson(RUNNER_STATE + '.reports', {});
+  // The dashboard's one reset switch, applied once per runner and then reported.
+  const resetState = readJson(QUOTA_RESET_FILE, {});
+  let appliedAt = typeof resetState.appliedAt === 'string' ? resetState.appliedAt : null;
+  let seen = false;
   const mem = memory();
   for (const [jobId, job] of Object.entries(config.jobs)) {
     const spec = job.server;
@@ -260,10 +339,37 @@ async function tick(config, env, memory) {
         detail,
         memAvailableMb: mem.availableMb,
         memTotalMb: mem.totalMb,
+        ...(appliedAt ? { quotaResetAppliedAt: appliedAt } : {}),
       });
     } catch (e) {
       offline = true;
       log(`${jobId}: jobs API unreachable (${e.message})`);
+    }
+    if (!offline && answer && !seen) {
+      seen = true;
+      const requestedAt = answer.quotaResetRequestedAt || null;
+      if (needsReset(requestedAt, appliedAt)) {
+        // Every server job's state, once: the counters are per job's cache.
+        const outcomes = Object.entries(config.jobs)
+          .filter(([, j]) => j.server)
+          .map(([id]) => [id, resetJobCaches(id, config)]);
+        const failed = outcomes.filter(([, r]) => !r.ok);
+        if (failed.length) {
+          log(`quota reset failed for ${failed[0][0]}: ${failed[0][1].note}; will retry`);
+        } else {
+          appliedAt = requestedAt;
+          fs.mkdirSync(BASE, { recursive: true });
+          fs.writeFileSync(QUOTA_RESET_FILE, JSON.stringify({ appliedAt }));
+          const touched = outcomes.flatMap(([id, r]) =>
+            Object.entries(r.reset || {}).map(([file, counters]) => [id, file, counters]),
+          );
+          const total = touched.reduce((sum, [, , counters]) => sum + Object.keys(counters).length, 0);
+          log(
+            `daily quotas reset: ${total} counter(s) in ${touched.length} cache(s) across ` +
+              `${outcomes.length} job(s)`,
+          );
+        }
+      }
     }
     const step = decide({
       granted: Boolean(answer && answer.run),
@@ -408,4 +514,5 @@ module.exports = {
   decide,
   containerName,
   mountPoints,
+  needsReset,
 };

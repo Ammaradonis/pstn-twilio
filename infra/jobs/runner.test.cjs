@@ -4,7 +4,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { parseMeminfo, everyMs, due, dockerRunArgs, decide, mountPoints } = require('./runner.cjs');
+const {
+  parseMeminfo,
+  everyMs,
+  due,
+  dockerRunArgs,
+  decide,
+  mountPoints,
+  needsReset,
+} = require('./runner.cjs');
 
 const config = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', '..', 'workers', 'jobs', 'jobs.json'), 'utf8'),
