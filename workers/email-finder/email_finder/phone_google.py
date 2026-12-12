@@ -381,6 +381,9 @@ class PhoneGoogle:
         """
         if self.galaxy is None:
             raise PhoneGoogleUnavailable("no Galaxy A20e configured")
+        switch = getattr(self.galaxy, "phone_switch", None)
+        if switch is not None and not switch.allowed("phone-google"):
+            raise PhoneGoogleUnavailable("Google searches are switched off on the Jobs dashboard")
         try:
             if self.galaxy.phone_paused_for() > 0:
                 raise PhoneGoogleUnavailable("the phone is paused after a security check")

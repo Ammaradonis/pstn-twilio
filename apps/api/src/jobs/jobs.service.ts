@@ -1,14 +1,17 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma, UserRole } from '@prisma/client';
 import {
+  isPhoneJob,
   JOB_CATALOG,
   JOB_HOSTS,
   jobCatalogEntry,
+  PHONE_JOB_IDS,
   type JobDto,
   type JobHost,
   type JobHostStatusDto,
   type JobLeaseRequestDto,
   type JobLeaseResultDto,
+  type JobQuotaResetDto,
   type JobReleaseRequestDto,
   type JobRunState,
   type JobsDto,
@@ -25,9 +28,13 @@ import { decideLease, parseLease, releaseLease, type StoredLease } from './lease
  * - `jobs.lease.<job>`       { host, until, prev }      who may run it now
  * - `jobs.status.<job>.<host>` { state, detail, at }    what each runner last said
  * - `jobs.server`            { memAvailableMb, memTotalMb, at }
+ * - `jobs.phone`             { [job]: false }           the A20e switches (on unless false)
+ * - `jobs.quota-reset`       { requestedAt, applied }   the one reset switch, and who applied it
  */
 const PLACEMENT_KEY = 'jobs.placement';
 const SERVER_KEY = 'jobs.server';
+const PHONE_KEY = 'jobs.phone';
+const RESET_KEY = 'jobs.quota-reset';
 const leaseKey = (job: string) => `jobs.lease.${job}`;
 const statusKey = (job: string, host: JobHost) => `jobs.status.${job}.${host}`;
 
@@ -40,6 +47,30 @@ const RUN_STATES: readonly JobRunState[] = [
 ];
 
 type Placement = Record<string, { runOn: JobHost; at: string }>;
+
+function parsePhoneFlags(value: unknown): Record<string, boolean> {
+  if (!value || typeof value !== 'object') return {};
+  const out: Record<string, boolean> = {};
+  for (const [job, on] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof on === 'boolean') out[job] = on;
+  }
+  return out;
+}
+
+function parseQuotaReset(value: unknown): JobQuotaResetDto {
+  if (!value || typeof value !== 'object') return { requestedAt: null, applied: [] };
+  const raw = value as { requestedAt?: unknown; applied?: unknown };
+  const applied: { host: JobHost; at: string }[] = [];
+  const stored = (raw.applied ?? {}) as Record<string, unknown>;
+  for (const host of JOB_HOSTS) {
+    const at = stored[host];
+    if (typeof at === 'string' && at) applied.push({ host, at });
+  }
+  return {
+    requestedAt: typeof raw.requestedAt === 'string' && raw.requestedAt ? raw.requestedAt : null,
+    applied,
+  };
+}
 
 function parsePlacement(value: unknown): Placement {
   if (!value || typeof value !== 'object') return {};
@@ -103,6 +134,7 @@ export class JobsService {
     });
     const byKey = new Map(rows.map((r) => [r.key, r.value as unknown]));
     const placement = parsePlacement(byKey.get(PLACEMENT_KEY));
+    const phoneFlags = parsePhoneFlags(byKey.get(PHONE_KEY));
     const jobs: JobDto[] = JOB_CATALOG.map((entry) => {
       const hosts: JobHostStatusDto[] = [];
       for (const host of JOB_HOSTS) {
@@ -130,6 +162,7 @@ export class JobsService {
         placedAt: placement[entry.id]?.at || null,
         lease: liveLease,
         hosts,
+        phoneOn: !isPhoneJob(entry.id) || phoneFlags[entry.id] !== false,
       };
     });
     const server = byKey.get(SERVER_KEY) as
@@ -144,6 +177,7 @@ export class JobsService {
         typeof server.at === 'string'
           ? { memAvailableMb: server.memAvailableMb, memTotalMb: server.memTotalMb, at: server.at }
           : null,
+      quotaReset: parseQuotaReset(byKey.get(RESET_KEY)),
     };
   }
 
@@ -172,6 +206,60 @@ export class JobsService {
       await this.put(tx, PLACEMENT_KEY, placement, userId);
     });
     return this.list(now);
+  }
+
+  /** The A20e switch: may the PC use the phone for this job? */
+  async setPhone(userId: string, job: string, on: boolean, now = new Date()): Promise<JobsDto> {
+    const entry = jobCatalogEntry(job);
+    if (!entry) throw new NotFoundException(`Unknown job ${job}.`);
+    if (!isPhoneJob(job)) {
+      throw new BadRequestException(`${entry.name} does not use the Galaxy A20e.`);
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await this.ensure(tx, PHONE_KEY, {}, userId);
+      const rows = await tx.$queryRaw<{ value: unknown }[]>`
+        SELECT value FROM app_settings WHERE key = ${PHONE_KEY} FOR UPDATE`;
+      const flags = parsePhoneFlags(rows[0]?.value);
+      flags[job] = on;
+      await this.put(tx, PHONE_KEY, flags, userId);
+    });
+    return this.list(now);
+  }
+
+  /**
+   * The one "Reset daily quotas" switch. The API cannot reach a runner's
+   * counters (they live in the PC's SQLite and in each container's state), so it
+   * records the request; every host applies it on its next lease and reports
+   * back, and the dashboard shows who has.
+   */
+  async resetQuotas(userId: string, now = new Date()): Promise<JobsDto> {
+    await this.put(this.prisma, RESET_KEY, { requestedAt: now.toISOString(), applied: {} }, userId);
+    return this.list(now);
+  }
+
+  /** A host says it applied the reset at `at`; only counted when it is that reset. */
+  private async noteQuotaReset(host: JobHost, at: Date, userId: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{ value: unknown }[]>`
+        SELECT value FROM app_settings WHERE key = ${RESET_KEY} FOR UPDATE`;
+      if (!rows[0]) return;
+      const current = parseQuotaReset(rows[0].value);
+      if (!current.requestedAt) return;
+      if (at.getTime() < Date.parse(current.requestedAt)) return;
+      const applied: Record<string, string> = {};
+      for (const entry of current.applied) applied[entry.host] = entry.at;
+      applied[host] = at.toISOString();
+      await this.put(tx, RESET_KEY, { requestedAt: current.requestedAt, applied }, userId);
+    });
+  }
+
+  /** The A20e switches, as the PC worker polls them (owner token). */
+  async phoneSwitches(): Promise<Record<string, boolean>> {
+    const row = await this.prisma.appSetting.findUnique({ where: { key: PHONE_KEY } });
+    const flags = parsePhoneFlags(row?.value);
+    const out: Record<string, boolean> = {};
+    for (const job of PHONE_JOB_IDS) out[job] = flags[job] !== false;
+    return out;
   }
 
   private async ensure(
@@ -218,11 +306,15 @@ export class JobsService {
   async lease(job: string, body: JobLeaseRequestDto, now = new Date()): Promise<JobLeaseResultDto> {
     const { host, state } = this.validate(job, body.host, body.state);
     const userId = await this.owner();
+    if (body.quotaResetAppliedAt) {
+      const applied = new Date(body.quotaResetAppliedAt);
+      if (Number.isFinite(applied.getTime())) await this.noteQuotaReset(host, applied, userId);
+    }
     const result = await this.prisma.$transaction(async (tx) => {
       await this.ensure(tx, leaseKey(job), { host: null, until: null, prev: null }, userId);
       const rows = await tx.$queryRaw<{ key: string; value: unknown }[]>`
         SELECT key, value FROM app_settings
-        WHERE key IN (${leaseKey(job)}, ${PLACEMENT_KEY}) FOR UPDATE`;
+        WHERE key IN (${leaseKey(job)}, ${PLACEMENT_KEY}, ${RESET_KEY}) FOR UPDATE`;
       const stored = parseLease(rows.find((r) => r.key === leaseKey(job))?.value);
       const placement = parsePlacement(rows.find((r) => r.key === PLACEMENT_KEY)?.value);
       const runOn = this.runOnOf(placement, job);
@@ -235,7 +327,8 @@ export class JobsService {
           userId,
         );
       }
-      return { decision, runOn };
+      const quotaReset = parseQuotaReset(rows.find((r) => r.key === RESET_KEY)?.value);
+      return { decision, runOn, quotaResetRequestedAt: quotaReset.requestedAt };
     });
     await this.report(job, host, state, clean(body.detail), userId, now);
     if (
@@ -259,6 +352,7 @@ export class JobsService {
       runOn: result.runOn,
       takenFrom: result.decision.takenFrom,
       reason: result.decision.reason,
+      quotaResetRequestedAt: result.quotaResetRequestedAt,
     };
   }
 

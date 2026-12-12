@@ -19,16 +19,18 @@ const host = z.enum(['pc', 'server']);
 const state = z.enum(['running', 'standing-by', 'waiting', 'stopped', 'error']);
 
 const placementSchema = z.object({ runOn: host });
+const phoneSchema = z.object({ on: z.boolean() });
 const leaseSchema = z.object({
   host,
   state,
   detail: z.string().max(2000).nullish(),
   memAvailableMb: z.number().nonnegative().max(10_000_000).optional(),
   memTotalMb: z.number().nonnegative().max(10_000_000).optional(),
+  quotaResetAppliedAt: z.string().datetime().nullish(),
 });
 const releaseSchema = z.object({ host, state, detail: z.string().max(2000).nullish() });
 
-/** The Jobs dashboard: the owner's PC jobs, and the switch that moves one to the server. */
+/** The Jobs dashboard: the owner's PC jobs, the server switch, the A20e switches and the reset. */
 @Controller('jobs')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.OWNER)
@@ -47,6 +49,23 @@ export class JobsController {
     @Body(new ZodValidationPipe(placementSchema)) body: z.infer<typeof placementSchema>,
   ): Promise<JobsDto> {
     return this.jobs.setPlacement(req.user.id, job, body.runOn);
+  }
+
+  /** The A20e switch for a phone job. */
+  @Put(':job/phone')
+  phone(
+    @Req() req: AuthedRequest,
+    @Param('job') job: string,
+    @Body(new ZodValidationPipe(phoneSchema)) body: z.infer<typeof phoneSchema>,
+  ): Promise<JobsDto> {
+    return this.jobs.setPhone(req.user.id, job, body.on);
+  }
+
+  /** One switch for every daily quota: PC, server and A20e alike. */
+  @Post('quotas/reset')
+  @HttpCode(200)
+  resetQuotas(@Req() req: AuthedRequest): Promise<JobsDto> {
+    return this.jobs.resetQuotas(req.user.id);
   }
 }
 
@@ -76,5 +95,11 @@ export class JobsRunnerController {
     @Body(new ZodValidationPipe(releaseSchema)) body: z.infer<typeof releaseSchema>,
   ): Promise<{ released: boolean }> {
     return this.jobs.release(job, body);
+  }
+
+  /** The PC worker polls this to know which A20e jobs the owner has switched off. */
+  @Get('phone')
+  phone(): Promise<Record<string, boolean>> {
+    return this.jobs.phoneSwitches();
   }
 }

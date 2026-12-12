@@ -915,13 +915,19 @@ export class EmailFinderService implements OnModuleDestroy, OnModuleInit {
     r: Pick<FinderResult, 'status' | 'phones' | 'notes'>,
     input: unknown,
   ): { status: FinderResult['status']; phones: string[]; notes: string | null } {
-    const known = new Set((input as FinderRowInput | null)?.knownPhones ?? []);
+    const row = input as (FinderRowInput & { country?: string }) | null;
+    const known = new Set(row?.knownPhones ?? []);
+    // The plan the row's own number is in: a national number the hunter found
+    // ("02732 77198") belongs to it, and guessing +1 for it wrote "+10273…".
+    const country = ['US', 'GB', 'AT'].includes(row?.country ?? '')
+      ? (row!.country as DialingCountry)
+      : undefined;
     const notes: string[] = [];
     let status = r.status;
     let numbers: string[] = [];
     if (status !== 'RETRY' && status !== 'FAILED') {
       for (const raw of r.phones ?? []) {
-        const e164 = cleanPhoneE164(String(raw ?? ''));
+        const e164 = cleanPhoneE164(String(raw ?? ''), country);
         if (!e164 || known.has(e164) || numbers.includes(e164)) continue;
         numbers.push(e164);
       }

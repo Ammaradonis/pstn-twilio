@@ -108,12 +108,15 @@ export function nationalDigits(raw: string, country?: DialingCountry): string | 
   if (digits.startsWith('440') && digits.length === 13) return `0${digits.slice(3)}`;
   // UK with country code: 44 + 10 digits (the trunk 0 is dropped).
   if (digits.startsWith('44') && digits.length === 12) return `0${digits.slice(2)}`;
-  // UK national: 0 + 10 digits.
-  if (digits.startsWith('0') && digits.length === 11) return digits;
+  // UK national: 0 + 10 digits, but only when no Austrian hint says otherwise:
+  // "01470060641" is Vienna (01 470060641), not the Isle of Skye.
+  if (digits.startsWith('0') && digits.length === 11 && country !== 'AT') return digits;
   // NANP with country code.
   if (digits.startsWith('1') && digits.length === 11) return digits.slice(1);
-  // NANP national.
-  if (digits.length === 10) return digits;
+  // NANP national. No NANP number starts with 0, so a ten-digit number that
+  // does is a national number in a plan with a trunk prefix (Austria's "02732
+  // 77198"), and reading it as +1 wrote "+10273277198" into the sheet.
+  if (digits.length === 10 && !digits.startsWith('0')) return digits;
   // A national Austrian number, only when the row says the number is Austrian.
   // Vienna landlines are short ("01 531 13" is 7 digits), which is why this
   // branch runs after the US and UK rules rather than before them.
@@ -309,6 +312,11 @@ export function phoneCountry(cell: string | null | undefined): DialingCountry {
   const national = extractPhones(raw)[0];
   if (national && /^0[56]/.test(national) && national.length >= 7) return 'AT';
   if (national?.startsWith('0') && national.length === 11) return 'GB';
+  // A bare national number with the trunk 0 that is not the UK's eleven digits
+  // cannot be NANP (no NANP number starts with 0), so it is Austrian: "02732
+  // 77198" is St. Pölten, and reading it as +1 is what filled the sheet with
+  // "+10273277198".
+  if (/^0\d{6,}$/.test(raw.replace(/[\s().\-/]/g, ''))) return 'AT';
   return 'US';
 }
 
@@ -335,11 +343,16 @@ export function joinPhones(numbers: readonly string[]): string | null {
  * 0…) is British, anything else NANP. Storing one form means the same number
  * found on two pages is one number, and any later campaign can dial it as-is.
  */
-export function cleanPhoneE164(raw: string): string | null {
-  const matched = extractPhones(raw);
+export function cleanPhoneE164(raw: string, country?: DialingCountry): string | null {
+  // A number written nationally ("02732 77198") belongs to the plan the row is
+  // in; one that spells out +43/+44/+1 says so itself and the hint must not
+  // override it. Without a hint the number's own shape decides, and a leading
+  // trunk 0 now reads as Austrian instead of NANP.
+  const hint = /^\s*(?:\+|00)/.test(raw.trim()) ? undefined : (country ?? phoneCountry(raw));
+  const matched = extractPhones(raw, hint);
   // One number per value: "+12055551234 and +12055559999" is a list, not a number.
   if (matched.length !== 1) return null;
-  return phoneE164(matched[0]!, phoneCountry(raw));
+  return phoneE164(matched[0]!, hint ?? phoneCountry(raw));
 }
 
 /**

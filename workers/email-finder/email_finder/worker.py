@@ -44,6 +44,7 @@ from .forms import FormSender
 from .android import Galaxy, find_adb
 from .google_free import GoogleFreeSearch
 from .phone_google import PhoneFirstGoogle, PhoneGoogle
+from .phone_switches import PhoneSwitches
 from . import nlp
 from .search import BraveSearch
 from .validate import DomainChecker
@@ -403,9 +404,12 @@ async def run() -> bool:
         providers = f"free Google{how} first for {rows}, then {providers}"
     galaxy = None
     adb = find_adb() if settings.galaxy and role != "research" else None
+    switches = PhoneSwitches(settings.api_base, settings.worker_token)
     if adb:
         galaxy = Galaxy(cache, adb, settings.galaxy_serial, settings.galaxy_daily_limit,
                         ambient=settings.ambient)
+        # The dashboard's A20e switches gate every phone path this process owns.
+        galaxy.phone_switch = switches
         ready = await galaxy.available()
         log.info("Galaxy A20e backup for Facebook/Instagram: %s", "ready" if ready else
                  "not connected or locked right now (checked again before each use)")
@@ -565,6 +569,7 @@ async def run() -> bool:
             await _sleep(stop, 30)
 
     beat = asyncio.create_task(heartbeat_loop())
+    switches_task = asyncio.create_task(switches.loop())
     # Contact forms open a browser: not in the phone-only process.
     forms = asyncio.create_task(form_loop() if role != "phone" else _sleep(stop, 10 ** 9))
     # Everything — heartbeats, claims, the Dial page's "worker online" dot — runs

@@ -752,6 +752,16 @@ class Galaxy:
         await self._shell("input keyevent KEYCODE_HOME")
 
     async def available(self) -> bool:
+        """Is the phone usable now? Also honours the dashboard's A20e switch.
+
+        `phone_switch` is set by the worker to what the owner set on the Jobs
+        dashboard; when the phone jobs are switched off there, this process must
+        leave the phone alone (ambient Reels, posts, WhatsApp, FB groups).
+        """
+        switch = getattr(self, "phone_switch", None)
+        if switch is not None and not switch.allowed("phone-jobs"):
+            log.info("%s is switched off on the Jobs dashboard; leaving it alone", DEVICE_NAME)
+            return False
         try:
             if (await self._run("get-state", timeout=8)).strip() != "device":
                 return False

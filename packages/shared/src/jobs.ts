@@ -18,9 +18,21 @@ export const JOB_IDS = [
   'opening-hours',
   'meta-ads',
   'phone-jobs',
+  'phone-google',
   'ig-dms',
   'ig-bio-links',
 ] as const;
+
+/**
+ * The jobs that drive the Galaxy A20e. Each one gets its own A20e switch on the
+ * dashboard: off means the PC must not use the phone for that job, even though
+ * the phone is plugged into the PC (which is why they are PC-only).
+ */
+export const PHONE_JOB_IDS = ['phone-jobs', 'phone-google', 'ig-dms', 'ig-bio-links'] as const;
+
+export function isPhoneJob(id: string): boolean {
+  return (PHONE_JOB_IDS as readonly string[]).includes(id);
+}
 
 export type JobId = (typeof JOB_IDS)[number];
 export type JobHost = 'pc' | 'server';
@@ -94,6 +106,15 @@ export const JOB_CATALOG: readonly JobCatalogEntry[] = [
     pcOnlyReason: 'They drive the Galaxy A20e, which is plugged into the PC by USB.',
   },
   {
+    id: 'phone-google',
+    name: 'Google searches (A20e)',
+    does: "Free Google searches for the Phone Hunter and the email hunt, through the phone's home-screen widget (one Google account) and Chrome (another), alternating between them.",
+    schedule: 'Always on, while the email finder researches',
+    serverCapable: false,
+    pcOnlyReason:
+      'It searches through the Google and Chrome apps on the Galaxy A20e, plugged into the PC.',
+  },
+  {
     id: 'ig-dms',
     name: 'Instagram DMs',
     does: '@matboss_online DMs to the Texas leads, 50 a day.',
@@ -142,16 +163,36 @@ export interface JobDto extends JobCatalogEntry {
   placedAt: string | null;
   lease: JobLeaseDto;
   hosts: JobHostStatusDto[];
+  /** A20e jobs only: may the PC use the phone for this job? Always true otherwise. */
+  phoneOn: boolean;
+}
+
+/**
+ * The dashboard's one "Reset daily quotas" switch. It is a request, not a
+ * command: the API cannot reach a runner's counters, so each host applies it on
+ * its next lease and says when it did.
+ */
+export interface JobQuotaResetDto {
+  /** When the owner last asked (null: never). */
+  requestedAt: string | null;
+  /** The hosts that have applied the last request. */
+  applied: { host: JobHost; at: string }[];
 }
 
 export interface JobsDto {
   jobs: JobDto[];
   /** Server memory as its runner last reported it, if it has. */
   server: { memAvailableMb: number; memTotalMb: number; at: string } | null;
+  quotaReset: JobQuotaResetDto;
 }
 
 export interface SetJobPlacementDto {
   runOn: JobHost;
+}
+
+/** The A20e switch, for the jobs that drive the phone. */
+export interface SetJobPhoneDto {
+  on: boolean;
 }
 
 /** A runner's request to run (or keep running) a job. */
@@ -162,6 +203,8 @@ export interface JobLeaseRequestDto {
   /** Server runner only: the box's memory, shown on the dashboard. */
   memAvailableMb?: number;
   memTotalMb?: number;
+  /** When this host finished applying the dashboard's last quota reset. */
+  quotaResetAppliedAt?: string | null;
 }
 
 export interface JobLeaseResultDto {
@@ -170,6 +213,8 @@ export interface JobLeaseResultDto {
   /** The host that held the lease before this one, when it was just taken. */
   takenFrom: JobHost | null;
   reason: string;
+  /** The quota reset this host still has to apply, if any (same for every job). */
+  quotaResetRequestedAt: string | null;
 }
 
 export interface JobReleaseRequestDto {

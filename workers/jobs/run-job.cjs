@@ -399,10 +399,54 @@ async function main(argv = process.argv.slice(2)) {
   let state = 'standing-by';
   let detail = null;
   let waits = 0;
+  let pendingReset = null; // the dashboard's reset request this runner has seen
+
+  // The dashboard's one reset switch reaches a host through the lease: the API
+  // says which request is pending, the host applies it locally and says when.
+  const RESET_FILE = path.join(RUN_DIR, 'quota-reset.json');
+  const lastApplied = () => {
+    try {
+      return JSON.parse(fs.readFileSync(RESET_FILE, 'utf8')).appliedAt || null;
+    } catch {
+      return null;
+    }
+  };
+  const rememberApplied = (appliedAt) => {
+    fs.mkdirSync(RUN_DIR, { recursive: true });
+    fs.writeFileSync(RESET_FILE, JSON.stringify({ appliedAt }));
+  };
+  /**
+   * Reset this PC's daily lookup counters, which is where the A20e's, the free
+   * Google's and the social counters live. The other jobs have nothing to reset,
+   * but they still report that they saw the request.
+   */
+  const applyReset = async (requestedAt) => {
+    if (!requestedAt || requestedAt <= (lastApplied() || '')) return;
+    if (jobId === 'email-finder') {
+      const python = path.join(REPO, 'workers', 'email-finder', '.venv', 'Scripts', 'python.exe');
+      const script = path.join(REPO, 'workers', 'email-finder', 'scripts', 'reset_lookup_limits.py');
+      const result = spawnSync(python, [script], { encoding: 'utf8', windowsHide: true });
+      if (result.status === 0) {
+        log(jobId, `daily quotas reset: ${(result.stdout || '').trim().split('\n')[0] || 'ok'}`);
+      } else {
+        log(jobId, `quota reset failed: ${(result.stderr || '').trim().split('\n')[0] || result.status}`);
+        return; // try again on the next round rather than claiming it is done
+      }
+    }
+    rememberApplied(requestedAt);
+  };
 
   const ask = async () => {
     try {
-      const answer = await post(env, `${jobId}/lease`, { host: 'pc', state, detail });
+      await applyReset(pendingReset);
+      const appliedAt = lastApplied();
+      const answer = await post(env, `${jobId}/lease`, {
+        host: 'pc',
+        state,
+        detail,
+        ...(appliedAt ? { quotaResetAppliedAt: appliedAt } : {}),
+      });
+      pendingReset = answer.quotaResetRequestedAt || null;
       rememberPlacement(jobId, answer.runOn);
       return answer;
     } catch (e) {

@@ -770,5 +770,13 @@ export const api = {
         method: 'PUT',
         body: { runOn },
       }),
+    /** The A20e switch, for the jobs that drive the phone. */
+    phone: (job: string, on: boolean) =>
+      request<JobsDto>(`/jobs/${encodeURIComponent(job)}/phone`, {
+        method: 'PUT',
+        body: { on },
+      }),
+    /** One switch for every daily quota: PC, server and A20e alike. */
+    resetQuotas: () => request<JobsDto>('/jobs/quotas/reset', { method: 'POST' }),
   },
 };

@@ -15,6 +15,7 @@ import { accountMismatchError, buildCellValue, tokenFailureMessage } from './she
 import {
   a1,
   cellHasPhone,
+  cleanPhoneE164,
   columnLetter,
   extractEmail,
   extractEmails,
@@ -23,6 +24,7 @@ import {
   joinRecipients,
   mergeRecipients,
   nationalDigits,
+  phoneCountry,
   sharesRecipient,
   stripCountryCode,
 } from './sheets.util';
@@ -31,6 +33,29 @@ describe('phone numbers', () => {
   it('drops country codes the way locals write numbers', () => {
     expect(stripCountryCode('+442045726501')).toBe('02045726501');
     expect(stripCountryCode('+16672206726')).toBe('6672206726');
+  });
+
+  // The bug that wrote "+10273277198" into the job sheet: an Austrian national
+  // number with the trunk 0 read as NANP because it happens to be ten digits.
+  it('never reads a national number that starts with 0 as NANP', () => {
+    expect(nationalDigits('02732 77198')).toBeNull();
+    expect(nationalDigits('02732 77198', 'AT')).toBe('0273277198');
+    expect(phoneCountry('02732 77198')).toBe('AT');
+    expect(cleanPhoneE164('02732 77198')).toBe('+43273277198');
+    expect(cleanPhoneE164('02732 77198', 'AT')).toBe('+43273277198');
+  });
+
+  it('reads a 0-prefixed eleven-digit number by the row it is in', () => {
+    // 01470060641 is Vienna (01 470060641), not the Isle of Skye.
+    expect(cleanPhoneE164('01470060641', 'AT')).toBe('+431470060641');
+    expect(cleanPhoneE164('02045726501', 'GB')).toBe('+442045726501');
+    expect(phoneCountry('02045726501')).toBe('GB');
+  });
+
+  it('lets a spelled-out country code win over the row hint', () => {
+    expect(cleanPhoneE164('+1 509 300 4000', 'AT')).toBe('+15093004000');
+    expect(cleanPhoneE164('+43 1 53113', 'US')).toBe('+43153113');
+    expect(cleanPhoneE164('(205) 555-1234')).toBe('+12055551234');
   });
 
   it('matches sheet cells in any common format', () => {

@@ -1,4 +1,5 @@
 import type { JobDto, JobHost, JobHostStatusDto, JobsDto } from '@pstn-twilio/shared';
+import { isPhoneJob } from '@pstn-twilio/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 
@@ -106,6 +107,46 @@ function ServerSwitch({
   );
 }
 
+/** The A20e switch: off means the PC must not use the phone for this job. */
+function PhoneSwitch({
+  job,
+  busy,
+  onChange,
+}: {
+  job: JobDto;
+  busy: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  const on = job.phoneOn;
+  const labelId = `job-${job.id}-phone`;
+  return (
+    <div className="flex items-center gap-2">
+      <span id={labelId} className="text-xs font-medium text-slate-700">
+        A20e
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-labelledby={labelId}
+        aria-label={`Use the Galaxy A20e for ${job.name}`}
+        disabled={busy}
+        onClick={() => onChange(!on)}
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 ${
+          on ? 'bg-emerald-600' : 'bg-slate-300'
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+            on ? 'translate-x-4' : 'translate-x-0.5'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
 /** Where the job is right now, in words: the switch says where it should be. */
 function whereNow(job: JobDto, now: number): string {
   const holder =
@@ -124,11 +165,13 @@ function JobRow({
   now,
   busy,
   onChange,
+  onPhone,
 }: {
   job: JobDto;
   now: number;
   busy: boolean;
   onChange: (runOn: JobHost) => void;
+  onPhone: (on: boolean) => void;
 }) {
   return (
     <li className="rounded border border-slate-200 bg-white p-4">
@@ -138,7 +181,13 @@ function JobRow({
           <p className="mt-1 text-sm text-slate-600">{job.does}</p>
           <p className="mt-1 text-xs text-slate-500">{job.schedule}</p>
         </div>
-        <ServerSwitch job={job} busy={busy} onChange={onChange} />
+        {job.serverCapable ? (
+          <ServerSwitch job={job} busy={busy} onChange={onChange} />
+        ) : isPhoneJob(job.id) ? (
+          <PhoneSwitch job={job} busy={busy} onChange={onPhone} />
+        ) : (
+          <span className="text-xs font-medium text-slate-500">PC only</span>
+        )}
       </div>
       <div className="mt-3 grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2">
         <HostStatus job={job} host="pc" now={now} />
@@ -150,7 +199,13 @@ function JobRow({
           {job.serverNote && <p className="mt-1 text-xs text-slate-500">{job.serverNote}</p>}
         </>
       ) : (
-        <p className="mt-2 text-xs text-slate-500">{job.pcOnlyReason}</p>
+        <p className="mt-2 text-xs text-slate-500">
+          {job.pcOnlyReason}
+          {isPhoneJob(job.id) &&
+            (job.phoneOn
+              ? ' The A20e switch is on.'
+              : ' The A20e switch is off: the PC leaves the phone alone for this job.')}
+        </p>
       )}
     </li>
   );
@@ -175,8 +230,20 @@ export function JobsPage() {
     onSuccess: (data: JobsDto) => queryClient.setQueryData(['jobs'], data),
   });
 
+  const phone = useMutation({
+    mutationFn: ({ job, on }: { job: string; on: boolean }) => api.jobs.phone(job, on),
+    onSuccess: (data: JobsDto) => queryClient.setQueryData(['jobs'], data),
+  });
+
+  const reset = useMutation({
+    mutationFn: () => api.jobs.resetQuotas(),
+    onSuccess: (data: JobsDto) => queryClient.setQueryData(['jobs'], data),
+  });
+
   const server = jobs.data?.server;
+  const quota = jobs.data?.quotaReset;
   const forbidden = jobs.error instanceof ApiError && jobs.error.status === 403;
+  const appliedBy = (quota?.applied ?? []).map((a) => (a.host === 'pc' ? 'PC' : 'server'));
 
   return (
     <section className="space-y-4">
@@ -188,7 +255,37 @@ export function JobsPage() {
           A job only moves when its switch is on, and it never runs in both places at once: the side
           that has it stops first and hands its progress over.
         </p>
+        <p className="mt-1 text-sm text-slate-600">
+          The jobs that drive the Galaxy A20e have an “A20e” switch instead: off means the PC leaves
+          the phone alone for that job. Every host keeps its own daily quota, so one switch — “Reset
+          all daily quotas” — resets the PC’s, the server’s and the phone’s together.
+        </p>
       </header>
+
+      <div className="flex flex-wrap items-center gap-3 rounded border border-slate-200 bg-white p-3">
+        <button
+          type="button"
+          onClick={() => reset.mutate()}
+          disabled={reset.isPending || jobs.isPending}
+          className="rounded bg-slate-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {reset.isPending ? 'Resetting…' : 'Reset all daily quotas'}
+        </button>
+        <span className="text-xs text-slate-500">
+          {quota?.requestedAt
+            ? `Asked ${ago(quota.requestedAt, now)}; ${
+                appliedBy.length
+                  ? `applied by the ${appliedBy.join(' and ')}`
+                  : 'each host applies it on its next round'
+              }.`
+            : 'Resets the day’s search, phone and social counts on every host. Pauses and saved sessions are left alone.'}
+        </span>
+        {reset.isError && (
+          <span role="alert" className="text-xs text-rose-700">
+            {reset.error instanceof Error ? reset.error.message : 'The reset did not go through.'}
+          </span>
+        )}
+      </div>
 
       {server && (
         <p className="text-xs text-slate-500">
@@ -223,8 +320,9 @@ export function JobsPage() {
               key={job.id}
               job={job}
               now={now}
-              busy={place.isPending}
+              busy={place.isPending || phone.isPending}
               onChange={(runOn) => place.mutate({ job: job.id, runOn })}
+              onPhone={(on) => phone.mutate({ job: job.id, on })}
             />
           ))}
         </ul>
